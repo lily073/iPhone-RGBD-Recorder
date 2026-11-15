@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Verify a new RGBDProbe capture folder or its transfer ZIP using Python 3."""
+
+import argparse
+import json
+import math
+import struct
+import zipfile
+import zlib
+from pathlib import Path
+
+
+FILES = {
+    "rgb.jpg",
+    "depth_hdis.bin",
+    "depth_hdep.bin",
+    "depth.png",
+    "depth_calibration.json",
+    "capture.json",
+}
+OLDER_FILES = FILES | {"depth_native_calibration.json"}
+
+
+def png_pixels(data):
+    assert data.startswith(b"\x89PNG\r\n\x1a\n"), "Invalid PNG signature"
+    offset, chunks, image = 8, [], bytearray()
+    while offset < len(data):
+        length = struct.unpack_from(">I", data, offset)[0]
+        kind = data[offset + 4:offset + 8]
+        payload = data[offset + 8:offset + 8 + length]
+        crc = struct.unpack_from(">I", data, offset + 8 + length)[0]
+        assert zlib.crc32(kind + payload) == crc, f"Invalid PNG {kind!r} CRC"
+        chunks.append((kind, payload))
+        offset += 12 + length
+        if kind == b"IEND":
+            break
+    assert offset == len(data) and chunks[0][0] == b"IHDR" and chunks[-1][0] == b"IEND"
+    width, height, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", chunks[0][1])
+    assert width > 0 and height > 0 and (depth, color, compression, filtering, interlace) == (16, 0, 0, 0, 0)
+    raw = zlib.decompress(b"".join(payload for kind, payload in chunks if kind == b"IDAT"))
+    stride = width * 2
+    assert len(raw) == height * (stride + 1), "Invalid PNG image data length"
+    previous = bytearray(stride)
+    for y in range(height):
+        start = y * (stride + 1)
+        filter_type = raw[start]
+        assert filter_type in range(5), "Invalid PNG row filter"
+        row = bytearray(raw[start + 1:start + 1 + stride])
+        for i in range(stride):
+            left = row[i - 2] if i >= 2 else 0
+            above = previous[i]
+            upper_left = previous[i - 2] if i >= 2 else 0
+            if filter_type == 1:
+                predictor = left
+            elif filter_type == 2:
+                predictor = above
+            elif filter_type == 3:
+                predictor = (left + above) // 2
+            elif filter_type == 4:
+                p = left + above - upper_left
+                distances = (abs(p - left), abs(p - above), abs(p - upper_left))
+                predictor = (left, above, upper_left)[distances.index(min(distances))]
+            else:
+                predictor = 0
+            row[i] = (row[i] + predictor) & 255
+        image.extend(row)
+        previous = row
+    return width, height, list(struct.unpack(f">{width * height}H", image))
+
+
+def oriented_xy(x, y, width, height, orientation):
+    return {
+        1: (x, y), 2: (width - 1 - x, y),
+        3: (width - 1 - x, height - 1 - y), 4: (x, height - 1 - y),
+        5: (y, x), 6: (height - 1 - y, x),
+        7: (height - 1 - y, width - 1 - x), 8: (y, width - 1 - x),
+    }[orientation]
+
+
+def check_calibration(calibration):
+    matrix = calibration["intrinsic_matrix_column_major"]
+    assert len(matrix) == 9 and all(math.isfinite(v) for v in matrix)
+    dimensions = calibration["intrinsic_matrix_reference_dimensions"]
+    assert dimensions["width"] > 0 and dimensions["height"] > 0
+    center = calibration["lens_distortion_center"]
+    assert math.isfinite(center["x"]) and math.isfinite(center["y"])
+    for name in ("lens_distortion_lookup_table", "inverse_lens_distortion_lookup_table"):
+        values = calibration[name]
+        assert values and all(math.isfinite(v) for v in values)
+
+
+def jpeg_info(data):
+    offset, dimensions, orientation = 2, None, None
+    while offset < len(data) - 1:
+        assert data[offset] == 0xff, "Invalid JPEG marker"
+        while data[offset] == 0xff:
+            offset += 1
+        marker = data[offset]
+        offset += 1
+        if marker in (0xd9, 0xda):
+            break
+        if marker in range(0xd0, 0xd8) or marker == 0x01:
+            continue
+        length = struct.unpack_from(">H", data, offset)[0]
+        assert length >= 2 and offset + length <= len(data), "Invalid JPEG segment"
+        segment = data[offset + 2:offset + length]
+        if marker in (0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7,
+                      0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf):
+            dimensions = (struct.unpack_from(">H", segment, 3)[0],
+                          struct.unpack_from(">H", segment, 1)[0])
+        if marker == 0xe1 and segment.startswith(b"Exif\0\0"):
+            tiff = segment[6:]
+            endian = {b"II": "<", b"MM": ">"}.get(tiff[:2])
+            assert endian and struct.unpack_from(endian + "H", tiff, 2)[0] == 42
+            ifd = struct.unpack_from(endian + "I", tiff, 4)[0]
+            count = struct.unpack_from(endian + "H", tiff, ifd)[0]
+            for i in range(count):
+                entry = ifd + 2 + i * 12
+                tag, value_type, value_count = struct.unpack_from(endian + "HHI", tiff, entry)
+                if tag == 0x0112:
+                    assert value_type == 3 and value_count == 1
+                    orientation = struct.unpack_from(endian + "H", tiff, entry + 8)[0]
+        offset += length
+    assert dimensions and orientation in range(1, 9), "JPEG dimensions or Exif orientation missing"
+    return dimensions, orientation
+
+
+def verify(read, names, folder_name):
+    manifest = json.loads(read("capture.json"))
+    older_layout = "depth_native_calibration_file" in manifest
+    expected = OLDER_FILES if older_layout else FILES
+    assert set(names) == expected, f"Unexpected files: {sorted(set(names) ^ expected)}"
+    assert manifest["capture_folder"] == folder_name
+    capture_id = manifest["capture_id"]
+
+    rgb = read("rgb.jpg")
+    assert rgb.startswith(b"\xff\xd8") and rgb.endswith(b"\xff\xd9"), "Invalid JPEG"
+    assert manifest["rgb"]["file"] == "rgb.jpg"
+    orientation = manifest["rgb"]["exif_orientation"]
+    assert orientation in range(1, 9)
+    assert jpeg_info(rgb) == ((manifest["rgb"]["width"], manifest["rgb"]["height"]), orientation)
+    assert manifest["depth"]["applied_exif_orientation"] == orientation
+    assert manifest["depth_calibration_file"] == "depth_calibration.json"
+
+    samples = {}
+    for key, fourcc, unit in (("depth_hdis", "hdis", "inverse_meters"),
+                              ("depth_hdep", "hdep", "meters")):
+        info = manifest[key]
+        assert info["fourcc"] == fourcc and info["unit"] == unit
+        assert info["sample_type"] == "float16"
+        assert info["byte_order"] == "little_endian"
+        assert info["row_layout"] == "packed_no_padding"
+        assert info["coordinate_system"] == "native_depth_map_unrotated"
+        assert info["calibration_file"] == (
+            "depth_native_calibration.json" if older_layout else "depth_calibration.json")
+        if not older_layout:
+            assert info["calibration_section"] == "native"
+        width, height = info["width"], info["height"]
+        assert isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0
+        assert info["file"] == f"depth_{fourcc}.bin"
+        data = read(info["file"])
+        assert len(data) == width * height * 2, f"Wrong byte count for {info['file']}"
+        samples[fourcc] = [value for (value,) in struct.iter_unpack("<e", data)]
+        valid = sum(math.isfinite(value) and value > 0 for value in samples[fourcc])
+        assert valid > 0, f"No valid {fourcc} pixels"
+        print(f"{fourcc}: {width}x{height}, {valid}/{width * height} finite positive pixels")
+
+    assert (manifest["depth_hdis"]["width"], manifest["depth_hdis"]["height"]) == (
+        manifest["depth_hdep"]["width"], manifest["depth_hdep"]["height"])
+    assert manifest["depth_hdep"]["converted_from"] == "depth_hdis.bin"
+    assert manifest["depth"]["source_fourcc"] == "hdis"
+    assert manifest["depth"]["converted_fourcc"] == "hdep"
+
+    assert manifest["depth"]["file"] == "depth.png"
+    assert manifest["depth"]["encoding"] == "png_gray16" and manifest["depth"]["unit"] == "mm"
+    assert manifest["depth"]["invalid_value"] == 0
+    png_width, png_height, png_values = png_pixels(read("depth.png"))
+    assert (png_width, png_height) == (manifest["depth"]["width"], manifest["depth"]["height"])
+    native_width, native_height = manifest["depth_hdep"]["width"], manifest["depth_hdep"]["height"]
+    expected_size = ((native_height, native_width) if orientation >= 5 else
+                     (native_width, native_height))
+    assert (png_width, png_height) == expected_size, "Depth dimensions do not match Exif rotation"
+    assert any(png_values), "Depth PNG has no valid pixels"
+    invalid = outside = 0
+    for index, value in enumerate(samples["hdep"]):
+        if not math.isfinite(value) or value <= 0:
+            expected = 0
+            invalid += 1
+        else:
+            mm = math.floor(value * 1000 + 0.5)
+            if not 1 <= mm <= 65535:
+                expected = 0
+                outside += 1
+            else:
+                expected = mm
+        x, y = oriented_xy(index % native_width, index // native_width,
+                           native_width, native_height, orientation)
+        assert png_values[y * png_width + x] == expected, f"Depth PNG mismatch at ({x}, {y})"
+    assert manifest["depth"]["source_invalid_count"] == invalid
+    assert manifest["depth"]["out_of_range_count"] == outside
+
+    calibration = json.loads(read("depth_calibration.json"))
+    if older_layout:
+        native_cal = json.loads(read("depth_native_calibration.json"))
+        oriented_cal = calibration
+        assert native_cal["capture_id"] == oriented_cal["capture_id"] == capture_id
+    else:
+        assert calibration["capture_id"] == capture_id
+        assert manifest["depth"]["calibration_section"] == "png_oriented"
+        native_cal = calibration["native"]
+        oriented_cal = calibration["png_oriented"]
+    assert native_cal["applies_to"] == ["depth_hdis.bin", "depth_hdep.bin"]
+    assert oriented_cal["applies_to"] == "depth.png"
+    for calibration in (native_cal, oriented_cal):
+        check_calibration(calibration)
+    print(f"RGB: {manifest['rgb']['width']}x{manifest['rgb']['height']}; depth PNG: {png_width}x{png_height}")
+    print(f"Verified capture {capture_id}")
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run without Python -O; verification uses assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("capture", type=Path, help="Capture folder or exported ZIP")
+    path = parser.parse_args().capture
+    if path.is_dir():
+        verify(lambda name: (path / name).read_bytes(),
+               [item.name for item in path.iterdir() if item.is_file()], path.name)
+    else:
+        with zipfile.ZipFile(path) as archive:
+            assert archive.testzip() is None, "ZIP checksum mismatch"
+            entries = archive.namelist()
+            assert len(entries) == len(set(entries)), "Duplicate ZIP entries"
+            assert all(not entry.endswith("/") and "\\" not in entry for entry in entries)
+            folders = {entry.split("/", 1)[0] for entry in entries}
+            assert len(folders) == 1, "ZIP contains multiple capture folders"
+            folder_name = folders.pop()
+            assert all(entry.startswith(folder_name + "/") for entry in entries)
+            names = [entry[len(folder_name) + 1:] for entry in entries]
+            verify(lambda name: archive.read(folder_name + "/" + name), names, folder_name)
+
+
+if __name__ == "__main__":
+    main()

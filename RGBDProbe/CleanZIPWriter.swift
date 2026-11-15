@@ -1,9 +1,13 @@
 import Foundation
 
-/// Writes a portable ZIP with exactly the four capture files. The archive has no
+/// Writes a portable ZIP with the capture files named by this app. The archive has no
 /// Finder metadata, AppleDouble sidecars, or `__MACOSX` entries.
 enum CleanZIPWriter {
-    private static let names = ["rgb.jpg", "depth.png", "depth_calibration.json", "capture.json"]
+    private static let legacyNames = ["rgb.jpg", "depth.png", "depth_calibration.json", "capture.json"]
+    private static let rawNames = ["rgb.jpg", "depth_hdis.bin", "depth_hdep.bin", "depth.png",
+                                   "depth_calibration.json", "capture.json"]
+    private static let olderRawNames = ["rgb.jpg", "depth_hdis.bin", "depth_hdep.bin", "depth.png",
+                                        "depth_native_calibration.json", "depth_calibration.json", "capture.json"]
 
     static func writeCapture(folder: URL, to destination: URL) throws {
         let folderName = folder.lastPathComponent
@@ -14,6 +18,12 @@ enum CleanZIPWriter {
               (metadata["capture_folder"] as? String ?? captureID) == folderName else {
             throw ZIPError.invalidCaptureID
         }
+        let hasRawDepth = metadata["depth_hdis"] != nil || metadata["depth_hdep"] != nil
+        guard !hasRawDepth || (metadata["depth_hdis"] != nil && metadata["depth_hdep"] != nil) else {
+            throw ZIPError.incompleteRawDepth
+        }
+        let names = !hasRawDepth ? legacyNames :
+            (metadata["depth_native_calibration_file"] != nil ? olderRawNames : rawNames)
         var archive = Data()
         var centralDirectory = Data()
 
@@ -94,10 +104,11 @@ enum CleanZIPWriter {
 }
 
 private enum ZIPError: LocalizedError {
-    case invalidCaptureID, tooLarge
+    case invalidCaptureID, incompleteRawDepth, tooLarge
     var errorDescription: String? {
         switch self {
         case .invalidCaptureID: return "撮影IDとフォルダ名が一致しません"
+        case .incompleteRawDepth: return "生Depthのファイル構成が不完全です"
         case .tooLarge: return "ZIPの最大サイズを超えました"
         }
     }

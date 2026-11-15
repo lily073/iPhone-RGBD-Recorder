@@ -9,11 +9,17 @@
 /* Begin PBXBuildFile section */
 		A002 /* RGBDProbeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A001 /* RGBDProbeApp.swift */; };
 		A019 /* CleanZIPWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A018 /* CleanZIPWriter.swift */; };
+		A021 /* CaptureStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A020 /* CaptureStore.swift */; };
+		A023 /* DepthEncoding.swift in Sources */ = {isa = PBXBuildFile; fileRef = A022 /* DepthEncoding.swift */; };
+		A025 /* RGBDRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A024 /* RGBDRecorder.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		A001 /* RGBDProbeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RGBDProbeApp.swift; sourceTree = "<group>"; };
 		A018 /* CleanZIPWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CleanZIPWriter.swift; sourceTree = "<group>"; };
+		A020 /* CaptureStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureStore.swift; sourceTree = "<group>"; };
+		A022 /* DepthEncoding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepthEncoding.swift; sourceTree = "<group>"; };
+		A024 /* RGBDRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RGBDRecorder.swift; sourceTree = "<group>"; };
 		A009 /* RGBDProbe.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RGBDProbe.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -33,6 +39,9 @@
 			children = (
 				A001 /* RGBDProbeApp.swift */,
 				A018 /* CleanZIPWriter.swift */,
+				A020 /* CaptureStore.swift */,
+				A022 /* DepthEncoding.swift */,
+				A024 /* RGBDRecorder.swift */,
 				A015 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -113,6 +122,9 @@
 			files = (
 				A002 /* RGBDProbeApp.swift in Sources */,
 				A019 /* CleanZIPWriter.swift in Sources */,
+				A021 /* CaptureStore.swift in Sources */,
+				A023 /* DepthEncoding.swift in Sources */,
+				A025 /* RGBDRecorder.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
