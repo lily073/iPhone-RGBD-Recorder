@@ -16,7 +16,7 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     @Published var ready = false
     @Published var busy = false
 
-    private let queue = DispatchQueue(label: "RGBDProbe.capture")
+    private let queue = DispatchQueue(label: "RGBDRecorder.capture")
     private let session = AVCaptureSession()
     // A future RGB preview can attach an AVCaptureVideoPreviewLayer to this session.
     var previewSession: AVCaptureSession { session }
@@ -130,7 +130,7 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
         queue.async {
             do {
                 let (created, failed) = try self.store.exportExistingCaptures()
-                self.finish("転送用ZIP: 新規\(created)件、失敗\(failed)件\nFiles › RGBDProbe › Exports")
+                self.finish("転送用ZIP: 新規\(created)件、失敗\(failed)件\nFiles › RGBDRecorder › Exports")
             } catch {
                 self.finish("転送用ZIPの作成失敗: \(error.localizedDescription)")
             }

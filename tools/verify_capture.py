@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a new RGBDProbe capture folder or its transfer ZIP using Python 3."""
+"""Verify a new RGBDRecorder capture folder or its transfer ZIP using Python 3."""
 
 import argparse
 import json

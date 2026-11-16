@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A002 /* RGBDProbeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A001 /* RGBDProbeApp.swift */; };
+		A002 /* RGBDRecorderApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A001 /* RGBDRecorderApp.swift */; };
 		A019 /* CleanZIPWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A018 /* CleanZIPWriter.swift */; };
 		A021 /* CaptureStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A020 /* CaptureStore.swift */; };
 		A023 /* DepthEncoding.swift in Sources */ = {isa = PBXBuildFile; fileRef = A022 /* DepthEncoding.swift */; };
@@ -15,12 +15,12 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		A001 /* RGBDProbeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RGBDProbeApp.swift; sourceTree = "<group>"; };
+		A001 /* RGBDRecorderApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RGBDRecorderApp.swift; sourceTree = "<group>"; };
+		A009 /* RGBDRecorder.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RGBDRecorder.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A018 /* CleanZIPWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CleanZIPWriter.swift; sourceTree = "<group>"; };
 		A020 /* CaptureStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureStore.swift; sourceTree = "<group>"; };
 		A022 /* DepthEncoding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepthEncoding.swift; sourceTree = "<group>"; };
 		A024 /* RGBDRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RGBDRecorder.swift; sourceTree = "<group>"; };
-		A009 /* RGBDProbe.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RGBDProbe.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -37,7 +37,7 @@
 		A003 = {
 			isa = PBXGroup;
 			children = (
-				A001 /* RGBDProbeApp.swift */,
+				A001 /* RGBDRecorderApp.swift */,
 				A018 /* CleanZIPWriter.swift */,
 				A020 /* CaptureStore.swift */,
 				A022 /* DepthEncoding.swift */,
@@ -49,7 +49,7 @@
 		A015 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A009 /* RGBDProbe.app */,
+				A009 /* RGBDRecorder.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -57,9 +57,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		A008 /* RGBDProbe */ = {
+		A008 /* RGBDRecorder */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = A010 /* Build configuration list for PBXNativeTarget "RGBDProbe" */;
+			buildConfigurationList = A010 /* Build configuration list for PBXNativeTarget "RGBDRecorder" */;
 			buildPhases = (
 				A005 /* Sources */,
 				A006 /* Frameworks */,
@@ -69,9 +69,9 @@
 			);
 			dependencies = (
 			);
-			name = RGBDProbe;
-			productName = RGBDProbe;
-			productReference = A009 /* RGBDProbe.app */;
+			name = RGBDRecorder;
+			productName = RGBDRecorder;
+			productReference = A009 /* RGBDRecorder.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -87,7 +87,7 @@
 					};
 				};
 			};
-			buildConfigurationList = A014 /* Build configuration list for PBXProject "RGBDProbe" */;
+			buildConfigurationList = A014 /* Build configuration list for PBXProject "RGBDRecorder" */;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -100,7 +100,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				A008 /* RGBDProbe */,
+				A008 /* RGBDRecorder */,
 			);
 		};
 /* End PBXProject section */
@@ -120,7 +120,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A002 /* RGBDProbeApp.swift in Sources */,
+				A002 /* RGBDRecorderApp.swift in Sources */,
 				A019 /* CleanZIPWriter.swift in Sources */,
 				A021 /* CaptureStore.swift in Sources */,
 				A023 /* DepthEncoding.swift in Sources */,
@@ -142,7 +142,7 @@
 				INFOPLIST_KEY_NSCameraUsageDescription = "RGB写真とLiDAR Depthの診断撮影にカメラを使います。";
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.takahashi.rgbdprobe;
+				PRODUCT_BUNDLE_IDENTIFIER = com.takahashi.rgbdrecorder;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -161,7 +161,7 @@
 				INFOPLIST_KEY_NSCameraUsageDescription = "RGB写真とLiDAR Depthの診断撮影にカメラを使います。";
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.takahashi.rgbdprobe;
+				PRODUCT_BUNDLE_IDENTIFIER = com.takahashi.rgbdrecorder;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
@@ -189,7 +189,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		A010 /* Build configuration list for PBXNativeTarget "RGBDProbe" */ = {
+		A010 /* Build configuration list for PBXNativeTarget "RGBDRecorder" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A011 /* Debug */,
@@ -198,7 +198,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		A014 /* Build configuration list for PBXProject "RGBDProbe" */ = {
+		A014 /* Build configuration list for PBXProject "RGBDRecorder" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A016 /* Debug */,

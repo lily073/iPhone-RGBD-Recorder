@@ -1,6 +1,6 @@
 import SwiftUI
 
-@main struct RGBDProbeApp: App {
+@main struct RGBDRecorderApp: App {
     @StateObject private var camera = RGBDRecorder()
     var body: some Scene {
         WindowGroup {
@@ -12,9 +12,9 @@ import SwiftUI
                     .disabled(!camera.ready || camera.busy)
                 Button("保存済み撮影をZIP化") { camera.exportExistingCaptures() }
                     .disabled(!camera.ready || camera.busy)
-                Text("保存先: Files › このiPhone内 › RGBDProbe › Captures")
+                Text("保存先: Files › このiPhone内 › RGBDRecorder › Captures")
                     .font(.caption).multilineTextAlignment(.center)
-                Text("転送用ZIP: RGBDProbe › Exports")
+                Text("転送用ZIP: RGBDRecorder › Exports")
                     .font(.caption).multilineTextAlignment(.center)
             }
             .padding()
