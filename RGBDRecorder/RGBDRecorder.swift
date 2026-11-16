@@ -8,20 +8,29 @@ struct CaptureContext {
     let requestID: Int64
     let activeDepthFormatFourCC: String
     let includeHighResolution: Bool
+    let calibrationFolder: String?
+    let calibrationIndex: Int
     var photos: [AVCapturePhoto] = []
     var processingError: Error?
 }
 
 private struct HighResolutionContext {
     enum Mode { case processed, proRAW }
+    enum Purpose { case normal, calibration }
     let captureID: String
     let folderName: String
+    let purpose: Purpose
+    let calibrationIndex: Int
+    let baseZIPError: String?
     var requestID: Int64
     var requestedAt: Date
     let requestedDimensions: CMVideoDimensions
     var mode: Mode = .processed
     var photo: AVCapturePhoto?
     var processingError: Error?
+    var zoomFactorAtRequest: Double? = nil
+    var lensPositionAtRequest: Float? = nil
+    var retryCount = 0
 }
 
 final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
@@ -29,6 +38,11 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     @Published var ready = false
     @Published var busy = false
     @Published var highResolutionAvailable = false
+    @Published var calibrationMode = false
+    @Published var calibrationResolution = 48
+    @Published var calibrationCount = 0
+    @Published var zipRetryFolder: String?
+    @Published var calibrationZIPRetryFolder: String?
     @Published var showingDepth = false
     @Published var depthPreviewImage: CGImage?
     @Published var depthPreviewMessage = "Depth信号を待っています"
@@ -40,6 +54,9 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     private var highResolutionSession: AVCaptureSession?
     private var highResolutionOutput: AVCapturePhotoOutput?
     private var highResolutionContext: HighResolutionContext?
+    private var pendingBaseZIPFolder: String?
+    private var calibrationFolder: String?
+    private var calibrationCaptureCount = 0 // Accessed on capture queue.
     private let depthOutput = AVCaptureDepthDataOutput()
     private let depthQueue = DispatchQueue(label: "RGBDRecorder.depthPreview", qos: .utility)
     var depthPreviewEnabled = false // Accessed only on depthQueue.
@@ -50,6 +67,8 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     private weak var previewLayer: AVCaptureVideoPreviewLayer?
     private var previewRotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var previewRotationObservation: NSKeyValueObservation?
+    private var calibrationRotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var calibrationRotationObservation: NSKeyValueObservation?
     private var captureDevice: AVCaptureDevice?
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var selectedDepthFormat: OSType?
@@ -59,9 +78,26 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
 
     func attachPreview(_ layer: AVCaptureVideoPreviewLayer) {
         previewLayer = layer
-        layer.session = session
+        layer.session = calibrationMode && calibrationResolution == 48 ? highResolutionSession : session
         layer.videoGravity = .resizeAspect
-        queue.async { self.configurePreviewRotation() }
+        if calibrationMode && calibrationResolution == 48 {
+            if let camera = highResolutionDevice() {
+                let coordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: layer)
+                calibrationRotationCoordinator = coordinator
+                calibrationRotationObservation = coordinator.observe(
+                    \.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]
+                ) { [weak layer] coordinator, _ in
+                    let angle = coordinator.videoRotationAngleForHorizonLevelPreview
+                    DispatchQueue.main.async {
+                        if let connection = layer?.connection, connection.isVideoRotationAngleSupported(angle) {
+                            connection.videoRotationAngle = angle
+                        }
+                    }
+                }
+            }
+        } else {
+            queue.async { self.configurePreviewRotation() }
+        }
     }
 
     private func configurePreviewRotation() {
@@ -110,7 +146,8 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
 
     private func checkDepthPreview(generation: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let self, self.showingDepth, self.previewGeneration == generation else { return }
+            guard let self, self.showingDepth, !self.calibrationMode,
+                  self.previewGeneration == generation else { return }
             if self.lastDepthFrameAt.map({ Date().timeIntervalSince($0) > 3 }) ?? true {
                 self.depthPreviewImage = nil
                 self.depthPreviewMessage = "Depthプレビューを取得できません"
@@ -186,7 +223,13 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
             session.startRunning()
             motion.start()
             let highAvailable = self.highResolutionFormat() != nil
-            DispatchQueue.main.async { self.highResolutionAvailable = highAvailable }
+            let pendingZIP = self.store.folderNeedingZIP()
+            let pendingCalibrationZIP = self.store.calibrationFolderNeedingZIP()
+            DispatchQueue.main.async {
+                self.highResolutionAvailable = highAvailable
+                self.zipRetryFolder = pendingZIP
+                self.calibrationZIPRetryFolder = pendingCalibrationZIP
+            }
             // The successful device probe waited for the photo/depth pipeline to settle.
             queue.asyncAfter(deadline: .now() + 2) {
                 DispatchQueue.main.async { self.ready = true; self.status = "" }
@@ -198,11 +241,14 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     }
 
     func capture(includeHighResolution: Bool = false) {
-        guard ready, !busy else { return }
+        guard ready, !busy, (!calibrationMode || calibrationResolution == 12) else { return }
         busy = true
-        status = "RGB＋Depth撮影中"
+        status = calibrationMode ? "較正用12MP撮影中" : "RGB＋Depth撮影中"
+        let calibration12 = calibrationMode && calibrationResolution == 12
         queue.async {
-            guard self.context == nil, self.session.isRunning else { self.finish("カメラが準備できていません"); return }
+            guard self.context == nil, self.highResolutionContext == nil, self.session.isRunning else {
+                self.finish("カメラが準備できていません"); return
+            }
             guard !includeHighResolution || self.highResolutionFormat() != nil else {
                 self.finish("この端末では48MP追加撮影を利用できません"); return
             }
@@ -224,10 +270,17 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
             let date = Date()
             let activeDepthFormatFourCC = self.captureDevice?.activeDepthDataFormat
                 .map { fourCC(CMFormatDescriptionGetMediaSubType($0.formatDescription)) } ?? "unknown"
+            let calibrationFolder = calibration12 ? self.calibrationFolder : nil
+            guard !calibration12 || calibrationFolder != nil else {
+                self.finish("較正フォルダがありません"); return
+            }
+            let calibrationIndex = calibrationFolder == nil ? 0 : self.calibrationCaptureCount + 1
             self.context = CaptureContext(id: UUID().uuidString, folderName: self.store.nextFolderName(for: date),
                                           date: date, requestID: settings.uniqueID,
                                           activeDepthFormatFourCC: activeDepthFormatFourCC,
-                                          includeHighResolution: includeHighResolution)
+                                          includeHighResolution: includeHighResolution,
+                                          calibrationFolder: calibrationFolder,
+                                          calibrationIndex: calibrationIndex)
             self.output.capturePhoto(with: settings, delegate: self)
         }
     }
@@ -262,14 +315,34 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
                       photo.resolvedSettings.uniqueID == context.requestID else {
                     throw RecorderError.message("撮影要求IDが一致しません")
                 }
-                let gravity = self.motion.gravityRecord(atHostTime: self.hostSeconds(photo.timestamp))
+                let hostTime = self.hostSeconds(photo.timestamp, session: self.session)
+                if let folder = context.calibrationFolder {
+                    let zipError = try self.store.saveCalibration12Photo(photo, folderName: folder,
+                                                                         index: context.calibrationIndex,
+                                                                         requestedAt: context.date,
+                                                                         capturedHostTime: hostTime)
+                    self.calibrationCaptureCount = context.calibrationIndex
+                    let pending = self.store.calibrationFolderNeedingZIP()
+                    DispatchQueue.main.async {
+                        self.calibrationCount = context.calibrationIndex
+                        self.calibrationZIPRetryFolder = pending
+                    }
+                    self.finish("較正用12MP保存完了: \(context.calibrationIndex)枚" +
+                                (zipError.map { "。ZIPなし: \($0)" } ?? ""))
+                    return
+                }
+                let gravity = self.motion.gravityRecord(atHostTime: hostTime)
                 let zipError = try self.store.save(photo: photo, context: context, gravity: gravity,
-                                                   selectedDepthFormat: self.selectedDepthFormat)
-                    .map { "\nZIP作成失敗: \($0)" } ?? ""
+                                                   selectedDepthFormat: self.selectedDepthFormat,
+                                                   capturedHostTime: hostTime,
+                                                   deferZIP: context.includeHighResolution)
+                if zipError != nil { DispatchQueue.main.async { self.zipRetryFolder = context.folderName } }
                 if context.includeHighResolution {
-                    self.startHighResolutionCapture(for: context)
+                    self.pendingBaseZIPFolder = context.folderName
+                    self.startHighResolutionCapture(for: context, baseZIPError: zipError)
                 } else {
-                    self.finish("保存完了: \(context.folderName)\(zipError)")
+                    self.finish("保存完了: \(context.folderName)" +
+                                (zipError.map { "。ZIPなし: \($0)" } ?? ""))
                 }
             } catch {
                 self.finish("保存失敗: \(error.localizedDescription)")
@@ -277,97 +350,149 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
         }
     }
 
-    private func highResolutionFormat() -> (AVCaptureDevice, AVCaptureDevice.Format, CMVideoDimensions)? {
-        guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else { return nil }
-        let options = camera.formats.flatMap { format in
-            format.supportedMaxPhotoDimensions.compactMap { dimensions -> (AVCaptureDevice.Format, CMVideoDimensions)? in
-                let pixels = Int(dimensions.width) * Int(dimensions.height)
-                return (45_000_000...55_000_000).contains(pixels) ? (format, dimensions) : nil
-            }
-        }
-        guard let selected = options.min(by: {
-            abs(Int($0.1.width) * Int($0.1.height) - 48_000_000) <
-                abs(Int($1.1.width) * Int($1.1.height) - 48_000_000)
-        }) else { return nil }
-        return (camera, selected.0, selected.1)
+    private func preferredHighResolutionDimensions(_ supported: [CMVideoDimensions]) -> CMVideoDimensions? {
+        supported.filter { (45_000_000...55_000_000).contains(Int($0.width) * Int($0.height)) }
+            .min { abs(Int($0.width) * Int($0.height) - 48_000_000) <
+                   abs(Int($1.width) * Int($1.height) - 48_000_000) }
     }
 
-    private func startHighResolutionCapture(for capture: CaptureContext) {
+    private func highResolutionFormat() -> AVCaptureDevice? {
+        guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else { return nil }
+        return camera.formats.contains {
+            preferredHighResolutionDimensions($0.supportedMaxPhotoDimensions) != nil
+        } ? camera : nil
+    }
+
+    private func startHighResolutionCapture(for capture: CaptureContext, baseZIPError: String?) {
         show("12MP＋Depth保存完了。48MPを追加撮影中…端末を動かさないでください")
         session.stopRunning()
         do {
-            guard let (camera, _, _) = highResolutionFormat() else {
-                throw RecorderError.message("48MP対応形式が見つかりません")
-            }
-            let highSession = AVCaptureSession()
-            let highOutput = AVCapturePhotoOutput()
-            highSession.beginConfiguration()
-            highSession.sessionPreset = .photo
-            let input = try AVCaptureDeviceInput(device: camera)
-            guard highSession.canAddInput(input), highSession.canAddOutput(highOutput) else {
-                throw RecorderError.message("48MPカメラを構成できません")
-            }
-            highSession.addInput(input)
-            highSession.addOutput(highOutput)
-            highOutput.isAppleProRAWEnabled = highOutput.isAppleProRAWSupported
-            // Keep the .photo preset: assigning activeFormat switches the session to .inputPriority.
-            guard let dimensions = camera.activeFormat.supportedMaxPhotoDimensions
-                .filter({ (45_000_000...55_000_000).contains(Int($0.width) * Int($0.height)) })
-                .min(by: { abs(Int($0.width) * Int($0.height) - 48_000_000) <
-                           abs(Int($1.width) * Int($1.height) - 48_000_000) }) else {
-                throw RecorderError.message("写真用プリセットで48MP形式を利用できません")
-            }
-            highOutput.maxPhotoQualityPrioritization = .quality
-            highOutput.maxPhotoDimensions = dimensions
-            highSession.commitConfiguration()
-            guard highSession.sessionPreset == .photo,
-                  camera.activeFormat.supportedMaxPhotoDimensions.contains(where: {
-                      $0.width == dimensions.width && $0.height == dimensions.height
-                  }) else {
-                throw RecorderError.message("48MP写真用プリセットを維持できません")
-            }
-            highResolutionSession = highSession
-            highResolutionOutput = highOutput
-            highSession.startRunning()
-            guard highSession.isRunning, highOutput.availablePhotoCodecTypes.contains(.jpeg) else {
-                throw RecorderError.message("48MP JPEG撮影を開始できません")
-            }
-            guard let connection = highOutput.connection(with: .video) else {
-                throw RecorderError.message("48MP撮影の接続がありません")
-            }
-            let angle = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: nil)
-                .videoRotationAngleForHorizonLevelCapture
-            guard connection.isVideoRotationAngleSupported(angle) else {
-                throw RecorderError.message("48MP撮影向き\(angle)°に対応していません")
-            }
-            connection.videoRotationAngle = angle
-            let settings = AVCapturePhotoSettings()
-            settings.maxPhotoDimensions = dimensions
-            settings.photoQualityPrioritization = .quality
+            let dimensions = try configureHighResolutionSession()
+            let proRAW = highResolutionOutput?.isAppleProRAWEnabled == true &&
+                highResolutionOutput?.availableRawPhotoPixelFormatTypes.contains(where: {
+                    AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
+                }) == true
             highResolutionContext = HighResolutionContext(captureID: capture.id, folderName: capture.folderName,
-                                                          requestID: settings.uniqueID,
-                                                          requestedAt: Date(), requestedDimensions: dimensions)
-            let prepareSettings = AVCapturePhotoSettings()
-            prepareSettings.maxPhotoDimensions = dimensions
-            prepareSettings.photoQualityPrioritization = .quality
-            let folderName = capture.folderName
-            highOutput.setPreparedPhotoSettingsArray([prepareSettings]) { [weak self] prepared, error in
-                guard let self else { return }
-                self.queue.async {
-                    guard self.highResolutionContext?.requestID == settings.uniqueID else { return }
-                    if let error {
-                        self.recoverFromHighResolution("48MP撮影準備失敗: \(error.localizedDescription)。12MP＋Depthは保存済み: \(folderName)")
-                    } else if !prepared || self.highResolutionSession?.isRunning != true {
-                        self.recoverFromHighResolution("48MP撮影準備に失敗しました。12MP＋Depthは保存済み: \(folderName)")
-                    } else {
-                        self.highResolutionContext?.requestedAt = Date()
-                        highOutput.capturePhoto(with: settings, delegate: self)
-                    }
-                }
+                                                          purpose: .normal, calibrationIndex: 0,
+                                                          baseZIPError: baseZIPError,
+                                                          requestID: 0, requestedAt: Date(),
+                                                          requestedDimensions: dimensions,
+                                                          mode: proRAW ? .proRAW : .processed)
+            // The newly started wide-camera pipeline can initially deliver a 12MP RAW frame.
+            // Allow it to settle before preparing and requesting the 48MP photo.
+            queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, self.highResolutionContext?.captureID == capture.id,
+                      self.highResolutionSession?.isRunning == true else { return }
+                do { try self.prepareHighResolutionPhoto() }
+                catch { self.finishHighResolutionWithError("48MP撮影失敗: \(error.localizedDescription)") }
             }
         } catch {
-            recoverFromHighResolution("48MP追加撮影失敗: \(error.localizedDescription)。12MP＋Depthは保存済み: \(capture.folderName)")
+            recoverFromHighResolution("48MP追加撮影失敗: \(error.localizedDescription)。12MP＋Depthは保存済み: \(capture.folderName)" +
+                                      (baseZIPError.map { "。ZIPなし: \($0)" } ?? ""))
         }
+    }
+
+    private func configureHighResolutionSession() throws -> CMVideoDimensions {
+        guard let camera = highResolutionFormat() else {
+            throw RecorderError.message("48MP対応形式が見つかりません")
+        }
+        let highSession = AVCaptureSession()
+        let highOutput = AVCapturePhotoOutput()
+        highSession.beginConfiguration()
+        highSession.sessionPreset = .photo
+        let input = try AVCaptureDeviceInput(device: camera)
+        guard highSession.canAddInput(input), highSession.canAddOutput(highOutput) else {
+            throw RecorderError.message("48MPカメラを構成できません")
+        }
+        highSession.addInput(input)
+        highSession.addOutput(highOutput)
+        highOutput.isContentAwareDistortionCorrectionEnabled = false
+        highOutput.isAppleProRAWEnabled = highOutput.isAppleProRAWSupported
+        try camera.lockForConfiguration()
+        if camera.isGeometricDistortionCorrectionSupported {
+            camera.isGeometricDistortionCorrectionEnabled = false
+        }
+        camera.unlockForConfiguration()
+        // Assigning activeFormat here changes the session preset to inputPriority.
+        guard let dimensions = preferredHighResolutionDimensions(
+            camera.activeFormat.supportedMaxPhotoDimensions) else {
+            throw RecorderError.message("写真用プリセットで48MP形式を利用できません")
+        }
+        highOutput.maxPhotoQualityPrioritization = .quality
+        highOutput.maxPhotoDimensions = dimensions
+        highSession.commitConfiguration()
+        guard highSession.sessionPreset == .photo else {
+            throw RecorderError.message("48MP写真用プリセットを維持できません")
+        }
+        highResolutionSession = highSession
+        highResolutionOutput = highOutput
+        highSession.startRunning()
+        guard highSession.isRunning, highOutput.connection(with: .video) != nil else {
+            throw RecorderError.message("48MP撮影を開始できません")
+        }
+        return dimensions
+    }
+
+    private func prepareHighResolutionPhoto() throws {
+        guard let highOutput = highResolutionOutput, let camera = highResolutionDevice(),
+              var context = highResolutionContext else {
+            throw RecorderError.message("48MP撮影セッションがありません")
+        }
+        let connection = highOutput.connection(with: .video)!
+        let angle = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: nil)
+            .videoRotationAngleForHorizonLevelCapture
+        guard connection.isVideoRotationAngleSupported(angle) else {
+            throw RecorderError.message("48MP撮影向き\(angle)°に対応していません")
+        }
+        connection.videoRotationAngle = angle
+        let settings: AVCapturePhotoSettings
+        if context.mode == .proRAW {
+            guard let format = highOutput.availableRawPhotoPixelFormatTypes.first(where: {
+                AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
+            }) else { throw RecorderError.message("ProRAW形式が利用できません") }
+            settings = AVCapturePhotoSettings(rawPixelFormatType: format)
+        } else {
+            guard highOutput.availablePhotoCodecTypes.contains(.jpeg) else {
+                throw RecorderError.message("JPEG形式が利用できません")
+            }
+            settings = AVCapturePhotoSettings()
+        }
+        settings.maxPhotoDimensions = context.requestedDimensions
+        settings.photoQualityPrioritization = .quality
+        context.requestID = settings.uniqueID
+        context.photo = nil
+        context.processingError = nil
+        highResolutionContext = context
+        let prepare: AVCapturePhotoSettings
+        if context.mode == .proRAW {
+            prepare = AVCapturePhotoSettings(rawPixelFormatType: settings.rawPhotoPixelFormatType)
+        } else {
+            prepare = AVCapturePhotoSettings()
+        }
+        prepare.maxPhotoDimensions = context.requestedDimensions
+        prepare.photoQualityPrioritization = .quality
+        highOutput.setPreparedPhotoSettingsArray([prepare]) { [weak self] prepared, error in
+            guard let self else { return }
+            self.queue.async {
+                guard self.highResolutionContext?.requestID == settings.uniqueID else { return }
+                if let error {
+                    self.finishHighResolutionWithError("48MP撮影準備失敗: \(error.localizedDescription)")
+                } else if !prepared || self.highResolutionSession?.isRunning != true {
+                    self.finishHighResolutionWithError("48MP撮影準備に失敗しました")
+                } else {
+                    self.highResolutionContext?.requestedAt = Date()
+                    if let camera = self.highResolutionDevice() {
+                        self.highResolutionContext?.zoomFactorAtRequest = Double(camera.videoZoomFactor)
+                        self.highResolutionContext?.lensPositionAtRequest = camera.lensPosition
+                    }
+                    highOutput.capturePhoto(with: settings, delegate: self)
+                }
+            }
+        }
+    }
+
+    private func highResolutionDevice() -> AVCaptureDevice? {
+        (highResolutionSession?.inputs.first as? AVCaptureDeviceInput)?.device
     }
 
     private func finishHighResolutionCapture(resolvedSettings: AVCaptureResolvedPhotoSettings, error: Error?) {
@@ -379,88 +504,274 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
                   let photo = context.photo, photo.resolvedSettings.uniqueID == context.requestID else {
                 throw RecorderError.message("48MP撮影要求IDが一致しません")
             }
-            if context.mode == .processed {
-                let dimensions = resolvedSettings.photoDimensions
-                if Int(dimensions.width) * Int(dimensions.height) < 45_000_000 {
-                    startProRAWFallback(after: context)
-                    return
-                }
-            }
-            let zipError: String?
             if context.mode == .proRAW {
                 let dimensions = resolvedSettings.rawPhotoDimensions
+                if Int(dimensions.width) * Int(dimensions.height) < 45_000_000,
+                   context.retryCount == 0 {
+                    highResolutionContext?.retryCount = 1
+                    show("48MPカメラの準備を待って再撮影中…")
+                    queue.asyncAfter(deadline: .now() + 0.75) { [weak self] in
+                        guard let self, self.highResolutionContext?.requestID == context.requestID else { return }
+                        do { try self.prepareHighResolutionPhoto() }
+                        catch { self.finishHighResolutionWithError("48MP再撮影失敗: \(error.localizedDescription)") }
+                    }
+                    return
+                }
                 guard Int(dimensions.width) * Int(dimensions.height) >= 45_000_000 else {
                     throw RecorderError.message("ProRAWの実解像度が\(dimensions.width)×\(dimensions.height)です")
                 }
+            }
+            let hostTime = hostSeconds(photo.timestamp, session: highResolutionSession)
+            if context.purpose == .calibration {
+                let zipError = try store.saveCalibrationPhoto(photo, proRAW: context.mode == .proRAW,
+                                                               folderName: context.folderName,
+                                                               index: context.calibrationIndex,
+                                                               requestedAt: context.requestedAt,
+                                                               capturedHostTime: hostTime,
+                                                               zoomFactor: context.zoomFactorAtRequest,
+                                                               lensPosition: context.lensPositionAtRequest)
+                highResolutionContext = nil
+                calibrationCaptureCount = context.calibrationIndex
+                let pending = store.calibrationFolderNeedingZIP()
+                DispatchQueue.main.async {
+                    self.calibrationCount = context.calibrationIndex
+                    self.calibrationZIPRetryFolder = pending
+                }
+                finish("較正用48MP保存完了: \(context.calibrationIndex)枚" +
+                       (zipError.map { "。ZIPなし: \($0)" } ?? ""))
+                return
+            }
+            let zipError: String?
+            if context.mode == .proRAW {
                 zipError = try store.appendHighResolution(rawPhoto: photo, captureID: context.captureID,
                                                           folderName: context.folderName,
-                                                          requestedAt: context.requestedAt)
+                                                          requestedAt: context.requestedAt,
+                                                          capturedHostTime: hostTime,
+                                                          gravity: highResolutionGravity(atHostTime: hostTime),
+                                                          zoomFactor: context.zoomFactorAtRequest,
+                                                          lensPosition: context.lensPositionAtRequest)
             } else {
                 zipError = try store.appendHighResolution(photo: photo, captureID: context.captureID,
                                                           folderName: context.folderName,
-                                                          requestedAt: context.requestedAt)
+                                                          requestedAt: context.requestedAt,
+                                                          capturedHostTime: hostTime,
+                                                          gravity: highResolutionGravity(atHostTime: hostTime),
+                                                          zoomFactor: context.zoomFactorAtRequest,
+                                                          lensPosition: context.lensPositionAtRequest)
             }
+            let pendingZIP = store.folderNeedingZIP()
+            DispatchQueue.main.async { self.zipRetryFolder = pendingZIP }
             let zipMessage = zipError.map { "。ZIP更新失敗: \($0)" } ?? ""
             let method = context.mode == .proRAW ? "（ProRAWからRGB生成）" : ""
+            pendingBaseZIPFolder = nil
             recoverFromHighResolution("48MP追加撮影・保存完了\(method): \(context.folderName)\(zipMessage)")
         } catch {
             let requested = context.requestedDimensions
-            recoverFromHighResolution("48MP追加撮影失敗: \(error.localizedDescription)。要求\(requested.width)×\(requested.height)。12MP＋Depthは保存済み: \(context.folderName)")
+            finishHighResolutionWithError("48MP撮影失敗: \(error.localizedDescription)。要求\(requested.width)×\(requested.height)")
         }
     }
 
-    private func startProRAWFallback(after context: HighResolutionContext) {
-        guard let highOutput = highResolutionOutput, highOutput.isAppleProRAWEnabled,
-              let format = highOutput.availableRawPhotoPixelFormatTypes.first(where: {
-                  AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
-              }) else {
-            recoverFromHighResolution("48MP JPEGは12MPで、ProRAWも利用できません。12MP＋Depthは保存済み: \(context.folderName)")
+    private func finishHighResolutionWithError(_ message: String) {
+        guard let context = highResolutionContext else { recoverFromHighResolution(message); return }
+        if context.purpose == .calibration {
+            highResolutionContext = nil
+            finish(message)
+        } else {
+            recoverFromHighResolution("\(message)。12MP＋Depthは保存済み: \(context.folderName)" +
+                                      (context.baseZIPError.map { "。ZIPなし: \($0)" } ?? ""))
+        }
+    }
+
+    func startCalibration12() {
+        guard ready, !busy, !calibrationMode else { return }
+        busy = true
+        status = "12MP較正モードを準備中"
+        queue.async {
+            guard self.context == nil, self.session.isRunning else {
+                self.finish("カメラが準備できていません"); return
+            }
+            do {
+                self.calibrationFolder = try self.store.newCalibrationFolder(resolution: 12)
+                self.calibrationCaptureCount = 0
+                DispatchQueue.main.async {
+                    self.showingDepth = false
+                    self.previewGeneration += 1
+                    self.depthQueue.async { self.depthPreviewEnabled = false }
+                    self.calibrationCount = 0
+                    self.calibrationResolution = 12
+                    self.calibrationMode = true
+                    self.status = "12MP較正モード: ボードの位置・傾きを変えて撮影"
+                    self.busy = false
+                }
+            } catch {
+                self.finish("12MP較正モード開始失敗: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func startCalibration() {
+        guard ready, !busy, !calibrationMode, highResolutionAvailable else { return }
+        busy = true
+        status = "48MP較正モードを準備中"
+        queue.async {
+            guard self.context == nil, self.session.isRunning else {
+                self.finish("カメラが準備できていません"); return
+            }
+            self.session.stopRunning()
+            do {
+                _ = try self.configureHighResolutionSession()
+                let folder = try self.store.newCalibrationFolder(resolution: 48)
+                self.calibrationFolder = folder
+                self.calibrationCaptureCount = 0
+                guard self.highResolutionSession != nil else {
+                    throw RecorderError.message("48MP撮影セッションがありません")
+                }
+                DispatchQueue.main.async {
+                    self.showingDepth = false
+                    self.previewGeneration += 1
+                    self.depthQueue.async { self.depthPreviewEnabled = false }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        self.calibrationCount = 0
+                        self.calibrationResolution = 48
+                        self.calibrationMode = true
+                        self.status = "48MP較正モード: ボードの位置・傾きを変えて撮影"
+                        self.busy = false
+                    }
+                }
+            } catch {
+                self.recoverFromHighResolution("較正モード開始失敗: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func captureCalibration() {
+        guard calibrationMode, !busy else { return }
+        busy = true
+        status = "較正用48MP撮影中"
+        queue.async {
+            guard let folder = self.calibrationFolder, self.highResolutionContext == nil,
+                  let output = self.highResolutionOutput, self.highResolutionSession?.isRunning == true else {
+                self.finish("48MP撮影セッションがありません"); return
+            }
+            let dimensions = output.maxPhotoDimensions
+            let proRAW = output.isAppleProRAWEnabled &&
+                output.availableRawPhotoPixelFormatTypes.contains {
+                    AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
+                }
+            self.highResolutionContext = HighResolutionContext(captureID: "", folderName: folder,
+                                                               purpose: .calibration,
+                                                               calibrationIndex: self.calibrationCaptureCount + 1,
+                                                               baseZIPError: nil,
+                                                               requestID: 0, requestedAt: Date(),
+                                                               requestedDimensions: dimensions,
+                                                               mode: proRAW ? .proRAW : .processed)
+            do { try self.prepareHighResolutionPhoto() }
+            catch { self.finishHighResolutionWithError("較正用48MP撮影失敗: \(error.localizedDescription)") }
+        }
+    }
+
+    func stopCalibration() {
+        guard calibrationMode, !busy else { return }
+        busy = true
+        if calibrationResolution == 12 {
+            queue.async {
+                let folder = self.calibrationFolder
+                self.calibrationFolder = nil
+                DispatchQueue.main.async {
+                    self.calibrationMode = false
+                    self.status = "較正用写真をCalibration/\(folder ?? "")に保存しました"
+                    self.busy = false
+                }
+            }
             return
         }
-        show("JPEGは12MPのため、ProRAWで48MPを追加撮影中…")
-        let settings = AVCapturePhotoSettings(rawPixelFormatType: format)
-        settings.maxPhotoDimensions = context.requestedDimensions
-        settings.photoQualityPrioritization = .quality
-        highResolutionContext?.mode = .proRAW
-        highResolutionContext?.requestID = settings.uniqueID
-        highResolutionContext?.photo = nil
-        highResolutionContext?.processingError = nil
-        let prepare = AVCapturePhotoSettings(rawPixelFormatType: format)
-        prepare.maxPhotoDimensions = context.requestedDimensions
-        prepare.photoQualityPrioritization = .quality
-        let folderName = context.folderName
-        highOutput.setPreparedPhotoSettingsArray([prepare]) { [weak self] prepared, error in
-            guard let self else { return }
-            self.queue.async {
-                guard self.highResolutionContext?.requestID == settings.uniqueID else { return }
-                if let error {
-                    self.recoverFromHighResolution("ProRAW撮影準備失敗: \(error.localizedDescription)。12MP＋Depthは保存済み: \(folderName)")
-                } else if !prepared || self.highResolutionSession?.isRunning != true {
-                    self.recoverFromHighResolution("ProRAW撮影準備に失敗しました。12MP＋Depthは保存済み: \(folderName)")
-                } else {
-                    self.highResolutionContext?.requestedAt = Date()
-                    highOutput.capturePhoto(with: settings, delegate: self)
-                }
+        queue.async {
+            let folder = self.calibrationFolder
+            self.calibrationFolder = nil
+            self.highResolutionSession?.stopRunning()
+            self.highResolutionSession = nil
+            self.highResolutionOutput = nil
+            DispatchQueue.main.sync {
+                self.calibrationRotationObservation = nil
+                self.calibrationRotationCoordinator = nil
+                self.calibrationMode = false
+                self.ready = false
+                self.status = "LiDARプレビューを再開中"
+            }
+            self.session.startRunning()
+            self.configurePreviewRotation()
+            self.queue.asyncAfter(deadline: .now() + 2) {
+                let running = self.session.isRunning
+                DispatchQueue.main.async { self.ready = running }
+                self.finish(running ? "較正用写真をCalibration/\(folder ?? "")に保存しました" :
+                            "較正モードを終了しました。LiDARプレビューの再開に失敗しました")
+            }
+        }
+    }
+
+    func retryZIP() {
+        guard !busy, let folder = zipRetryFolder else { return }
+        busy = true
+        status = "ZIPを再作成中"
+        queue.async {
+            do {
+                try self.store.rebuildZIP(folderName: folder)
+                let next = self.store.folderNeedingZIP()
+                DispatchQueue.main.async { self.zipRetryFolder = next }
+                self.finish("ZIP再作成完了: \(folder)")
+            } catch {
+                self.finish("ZIP再作成失敗: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func retryCalibrationZIP() {
+        guard !busy, let folder = calibrationZIPRetryFolder else { return }
+        busy = true
+        status = "較正用ZIPを再作成中"
+        queue.async {
+            do {
+                try self.store.rebuildCalibrationZIP(folderName: folder)
+                let next = self.store.calibrationFolderNeedingZIP()
+                DispatchQueue.main.async { self.calibrationZIPRetryFolder = next }
+                self.finish("較正用ZIP再作成完了: \(folder)")
+            } catch {
+                self.finish("較正用ZIP再作成失敗: \(error.localizedDescription)")
             }
         }
     }
 
     private func recoverFromHighResolution(_ message: String) {
+        var result = message
+        if let folder = pendingBaseZIPFolder {
+            pendingBaseZIPFolder = nil
+            do { try store.rebuildZIP(folderName: folder) }
+            catch { result += "。12MPのZIP作成失敗: \(error.localizedDescription)" }
+            let pending = store.folderNeedingZIP()
+            DispatchQueue.main.async { self.zipRetryFolder = pending }
+        }
         highResolutionSession?.stopRunning()
         highResolutionSession = nil
         highResolutionOutput = nil
         highResolutionContext = nil
         session.startRunning()
         if !session.isRunning { DispatchQueue.main.async { self.ready = false } }
-        finish(session.isRunning ? message : "\(message)。LiDARプレビューの再開に失敗しました")
+        finish(session.isRunning ? result : "\(result)。LiDARプレビューの再開に失敗しました")
     }
 
     /// Converts a capture timestamp to host-clock seconds, the clock CoreMotion timestamps use.
-    private func hostSeconds(_ time: CMTime) -> TimeInterval? {
+    private func hostSeconds(_ time: CMTime, session captureSession: AVCaptureSession?) -> TimeInterval? {
         guard time.isValid, time.isNumeric else { return nil }
         let host = CMClockGetHostTimeClock()
-        let converted = CMSyncConvertTime(time, from: session.synchronizationClock ?? host, to: host)
+        let converted = CMSyncConvertTime(time, from: captureSession?.synchronizationClock ?? host, to: host)
         return converted.isValid ? CMTimeGetSeconds(converted) : nil
+    }
+
+    private func highResolutionGravity(atHostTime time: TimeInterval?) -> [String: Any] {
+        var record = motion.gravityRecord(atHostTime: time)
+        record["camera_frame_definition"] =
+            "Back wide camera native unrotated axes; not the oriented rgb_48mp.jpg pixel axes"
+        return record
     }
 
     private func finish(_ message: String) {

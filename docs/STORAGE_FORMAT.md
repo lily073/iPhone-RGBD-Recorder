@@ -2,9 +2,9 @@
 
 ## ファイル構成
 
-1回の撮影で `Documents/Captures/<撮影日時>/` に次の6ファイルを保存し、同名の転送用ZIPを `Documents/Exports/` に作る。フォルダ名は端末の現地時刻による `yyyy-MM-dd_HH-mm-ss` で、同じ秒に重複すると `_2` などを付ける。
+1回の通常撮影で `Documents/Captures/capture_<撮影日時>/` に次の6ファイルを保存し、同名の転送用ZIPを `Documents/Exports/` に作る。日時は端末の現地時刻による `yyyy-MM-dd_HH-mm-ss` で、同じ秒に重複すると `_2` などを付ける。
 
-48MP追加撮影オプションを選んで成功した場合は7ファイル目の`rgb_48mp.jpg`を同じフォルダ・ZIPに追加する。まず従来の6ファイルとZIPを保存してから追加撮影するため、追加撮影の失敗は既存セットを失わせない。
+48MP追加撮影オプションを選んで成功した場合は7ファイル目の`rgb_48mp.jpg`を同じフォルダ・ZIPに追加する。まず6ファイルをフォルダに保存し、48MP写真の後にZIPを作る。追加撮影に失敗した場合は6ファイルのZIPを作る。ZIPの作成に失敗した場合はアプリの「ZIPを再作成」で再試行する。
 
 | ファイル | 内容 | 座標系 |
 | --- | --- | --- |
@@ -14,7 +14,7 @@
 | `depth.png` | 16-bitグレースケールの距離（mm、`0`は無効） | Exif向きに回転済み（`png_oriented`） |
 | `depth_calibration.json` | カメラ較正（K、歪みLUT） | `native` と `png_oriented` の2節 |
 | `capture.json` | 撮影条件、寸法、形式、重力方向 | — |
-| `rgb_48mp.jpg`（オプション） | 後追いの広角カメラJPEG（実画素数45MP以上）。通常のJPEGが12MPに下がる場合はApple ProRAWをCore ImageでRGB JPEGに変換 | JPEG方式は未回転ラスター＋Exif向き。ProRAW変換方式は回転済みラスター（向き1） |
+| `rgb_48mp.jpg`（オプション） | 後追いの広角カメラJPEG（実画素数45MP以上）。Apple ProRAW対応端末ではProRAWを優先してCore ImageでRGB JPEGに変換し、非対応端末では通常JPEGを試す | JPEG方式は未回転ラスター＋Exif向き。ProRAW変換方式は回転済みラスター（向き1） |
 
 `.bin` は各行の余白を除いた行優先・リトルエンディアンのFloat16配列で、バイト数は `width * height * 2`。カメラには `hdep` を要求するが、実機の静止画コールバックには `hdis` が届く。受信値をそのまま `depth_hdis.bin` に保存し、`AVDepthData.converting(toDepthDataType:)` で得たメートル値を `depth_hdep.bin` に保存する。`hdis` 以外が届いた場合や変換できない場合は保存失敗とする。`depth.png` は `hdep` をExif回転して整数mmに丸めたもので、元の値を可逆には保持しない。
 
@@ -41,16 +41,23 @@
 
 | キー | 内容 |
 | --- | --- |
-| `capture_id`、`capture_folder`、`captured_at_utc` | 撮影ID（UUID）、フォルダ名、撮影時刻 |
+| `capture_id`、`capture_folder`、`captured_at_utc` | 撮影ID（UUID）、フォルダ名、12MP撮影の要求時刻 |
+| `captured_host_time_seconds`（取得できた場合） | 12MP写真の撮影時刻を端末の単調増加ホスト時計で表した値。UTCではない |
 | `device_model`、`ios_version`、`camera_device_type` | 端末情報 |
 | `rgb` | `file`、`width`、`height`（Exif回転前の画素配列）、`exif_orientation`、`coordinate_system` |
 | `depth_hdis`、`depth_hdep` | `file`、寸法、`fourcc`、`unit`、`sample_type`、`byte_order`、`row_layout`、`coordinate_system`、`calibration_file`、`calibration_section`（`native`）。`depth_hdep.converted_from` は `depth_hdis.bin` |
 | `depth` | PNGの情報と撮影時の形式。`selected_fourcc`（要求した形式）、`active_fourcc_at_capture`（撮影時の設定）、`source_fourcc`（実際に届いた形式）、`converted_fourcc`、`unit`、`invalid_value`、`source_invalid_count`、`out_of_range_count`、`accuracy`、`filtered`、`applied_exif_orientation`、`calibration_section`（`png_oriented`） |
 | `depth_calibration_file`、`rgb_depth_alignment` | 較正ファイル名、位置合わせ精度の検証状態 |
 | `gravity` | シャッター時の重力方向（下記） |
-| `rgb_48mp`（オプション） | `file`、実寸法、Exif向き、撮影要求時刻、広角カメラ種別、`source_method`（`processed_jpeg`または`proraw_derived_jpeg`）、`depth_alignment: "unverified_separate_capture"`。Depth較正はこの写真には適用しない |
+| `rgb_48mp`（オプション） | `file`、実寸法、Exif向き、撮影要求時刻、広角カメラ種別、`source_method`（`processed_jpeg`または`proraw_derived_jpeg`）、`lens_correction`、追加写真に最も近い重力サンプル、取得できた場合の`captured_host_time_seconds`と`seconds_after_rgb_capture`、要求時の`zoom_factor_at_request`・`lens_position_at_request`、`depth_alignment: "unverified_separate_capture"`。Depth較正はこの写真には適用しない |
 
-48MP画像は12MP＋Depthセットの保存後に別撮影する。`rgb_48mp.requested_at_utc`は追加撮影の**要求時刻**であり、正確な露光時刻ではない。端末や被写体の動きにより、12MP画像・Depthと視点や構図が変わり得る。
+48MP画像は12MP＋Depthセットの保存後に別撮影する。`requested_at_utc`は各写真の**要求時刻**である。`captured_host_time_seconds`は写真のタイムスタンプから求めたホスト時計の値で、UTCとして解釈しない。両写真の差を`seconds_after_rgb_capture`に記録する。追加写真の`gravity.camera_frame`は広角カメラの未回転座標系であり、向きを適用済みの`rgb_48mp.jpg`の画素座標系ではない。端末や被写体の動きにより、12MP画像・Depthと視点や構図が変わり得る。48MPセッションでもカメラ・写真出力の歪み補正設定をオフにし、ProRAW現像では`CIRAWFilter.isLensCorrectionEnabled = false`を明示して`lens_correction: "disabled"`と記録する。通常JPEGは`system_processed`と記録し、画像の幾何歪み補正状態を同一視しない。48MP用K・歪みLUTは取得していない。
+
+## 較正用撮影
+
+`Documents/Calibration/calibration_12mp_<開始日時>/` または `calibration_48mp_<開始日時>/` に、それぞれ`rgb_12mp_0001.jpg`または`rgb_48mp_0001.jpg`と対応するJSONを連番で保存する。同じ秒に重複するとフォルダ名に`_2`などを付ける。同名のZIPを撮影のたびに`Documents/CalibrationExports/`に更新する。ZIPの中は同名の較正フォルダ1つとJPEG・JSONの組だけで、Depthファイルは含まない。ZIP作成に失敗した場合は画像とJSONを残し、画面の「較正用ZIPを再作成」で再試行する。旧版の日時のみのフォルダ名は変更しない。
+
+12MPは通常撮影と同じLiDARカメラ・JPEG/Depth配信設定を使うが、Depthファイルは保存しない。48MPは通常の追加写真と同じ広角カメラ・ProRAW優先・現像処理を使う。JSONには画像寸法、Exif向き、要求時刻、撮影時のホスト時計値（取得できた場合）、撮影方式、レンズ補正設定を記録する。48MPでは要求時のズーム倍率とレンズ位置も記録する。レンズ位置は固定値ではなく記録値である。較正値の推定と精度検証はアプリ外で行う。
 
 ### `gravity`
 

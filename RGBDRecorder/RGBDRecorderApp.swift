@@ -34,9 +34,10 @@ private final class PreviewView: UIView {
                         ZStack {
                             Color.black
                             RGBPreview(camera: camera)
+                                .id(camera.calibrationMode)
                                 .frame(width: geometry.size.width, height: geometry.size.height)
                                 .opacity(camera.showingDepth ? 0 : 1)
-                            if camera.showingDepth {
+                            if camera.showingDepth && !camera.calibrationMode {
                                 if let image = camera.depthPreviewImage {
                                     Image(decorative: image, scale: 1)
                                         .resizable()
@@ -51,7 +52,8 @@ private final class PreviewView: UIView {
                         }
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .overlay(alignment: .topLeading) {
-                            Text(camera.showingDepth ? "Depth · 近: 白 / 遠: 黒 / 無効: 市松" : "RGB · タップでDepthへ")
+                            Text(camera.calibrationMode ? "\(camera.calibrationResolution)MP較正用プレビュー" :
+                                 (camera.showingDepth ? "Depth · 近: 白 / 遠: 黒 / 無効: 市松" : "RGB · タップでDepthへ"))
                                 .font(.caption.bold())
                                 .padding(8)
                                 .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
@@ -59,7 +61,7 @@ private final class PreviewView: UIView {
                                 .padding(8)
                         }
                         .contentShape(Rectangle())
-                        .onTapGesture { camera.togglePreview() }
+                        .onTapGesture { if !camera.calibrationMode { camera.togglePreview() } }
                         .accessibilityLabel(camera.showingDepth ? "Depthプレビュー。タップでRGBへ" : "RGBプレビュー。タップでDepthへ")
                     }
                     if !camera.status.isEmpty {
@@ -74,21 +76,59 @@ private final class PreviewView: UIView {
                     Toggle("48MP高解像度RGB追加撮影", isOn: $includeHighResolution)
                         .font(.footnote)
                         .tint(.yellow)
-                        .disabled(!camera.highResolutionAvailable || camera.busy)
+                        .disabled(!camera.highResolutionAvailable || camera.busy || camera.calibrationMode)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 5)
-                    Button { camera.capture(includeHighResolution: includeHighResolution) } label: {
-                        Circle()
-                            .fill(.white)
-                            .frame(width: 64, height: 64)
-                            .padding(5)
-                            .overlay(Circle().stroke(.white, lineWidth: 2))
+                    if camera.zipRetryFolder != nil {
+                        Button("ZIPを再作成") { camera.retryZIP() }
+                            .font(.footnote)
+                            .disabled(camera.busy || camera.calibrationMode)
                     }
+                    if camera.calibrationZIPRetryFolder != nil {
+                        Button("較正用ZIPを再作成") { camera.retryCalibrationZIP() }
+                            .font(.footnote)
+                            .disabled(camera.busy)
+                    }
+                    ZStack {
+                        Button {
+                            if camera.calibrationMode && camera.calibrationResolution == 48 {
+                                camera.captureCalibration()
+                            } else {
+                                camera.capture(includeHighResolution: camera.calibrationMode ? false : includeHighResolution)
+                            }
+                        } label: {
+                            Circle()
+                                .fill(.white)
+                                .frame(width: 64, height: 64)
+                                .padding(5)
+                                .overlay(Circle().stroke(.white, lineWidth: 2))
+                        }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("撮影")
+                        .accessibilityLabel(camera.calibrationMode ? "較正用\(camera.calibrationResolution)MP撮影" : "撮影")
                         .disabled(!camera.ready || camera.busy)
                         .opacity(camera.ready && !camera.busy ? 1 : 0.4)
-                        .padding(.bottom, 4)
+                        HStack {
+                            Menu {
+                                if camera.calibrationMode {
+                                    Button("通常撮影に戻る") { camera.stopCalibration() }
+                                } else {
+                                    Button("12MP較正モード") { camera.startCalibration12() }
+                                    if camera.highResolutionAvailable {
+                                        Button("48MP較正モード") { camera.startCalibration() }
+                                    }
+                                }
+                            } label: {
+                                Label(camera.calibrationMode ? "\(camera.calibrationResolution)MP較正" : "較正モード", systemImage: "camera.metering.center.weighted")
+                                    .font(.footnote)
+                                    .padding(8)
+                                    .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            .disabled(!camera.ready || camera.busy)
+                            Spacer()
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 4)
                 }
                 .frame(width: screen.size.width, height: screen.size.height)
                 .foregroundStyle(.white)

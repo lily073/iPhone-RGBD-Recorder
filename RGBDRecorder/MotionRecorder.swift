@@ -16,7 +16,8 @@ final class MotionRecorder {
     private var samples: [(time: TimeInterval, gravity: CMAcceleration)] = [] // Guarded by lock.
 
     private static let updateInterval = 0.01
-    private static let retainedSeconds = 2.0
+    // ProRAW processing can finish several seconds after exposure.
+    private static let retainedSeconds = 30.0
     private static let maxSampleOffset = 0.1
 
     func start() {

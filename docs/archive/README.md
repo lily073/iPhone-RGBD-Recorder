@@ -6,6 +6,6 @@
 
 | 資料 | 残す理由 |
 | --- | --- |
-| [DEVICE_FINDINGS_2026-11-14.md](DEVICE_FINDINGS_2026-11-14.md) | 12MP・Depth形式の選択と、写真側較正・高解像度撮影に関する実機調査。Depthあり12MP／なし48MPの実測は48MP対応の検討に使う |
+| [DEVICE_FINDINGS_2026-11-14.md](DEVICE_FINDINGS_2026-11-14.md) | 12MP・Depth形式の選択と、写真側較正・高解像度撮影に関する実機調査。Depthあり12MP／なし48MPの実測は現行の別撮影方式に至った経緯を示す |
 
 旧保存形式（v1〜v3）の仕様とRGB/Depth輪郭比較の記録は削除した。必要ならgitの履歴から参照できる。

@@ -19,6 +19,31 @@ enum CleanZIPWriter {
         guard Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)) == Set(names) else {
             throw ZIPError.invalidFileSet
         }
+        try writeFiles(names: names, folder: folder, to: destination)
+    }
+
+    static func writeCalibration(folder: URL, to destination: URL) throws {
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+        let images = names.filter { $0.hasSuffix(".jpg") }
+        guard !images.isEmpty else { throw ZIPError.invalidFileSet }
+        let mode = images[0].hasPrefix("rgb_12mp_") ? "rgb_12mp_" : "rgb_48mp_"
+        guard images.allSatisfy({ $0.hasPrefix(mode) }),
+              Set(names) == Set(images.flatMap { [$0, String($0.dropLast(4)) + ".json"] }) else {
+            throw ZIPError.invalidFileSet
+        }
+        for image in images {
+            let jsonName = String(image.dropLast(4)) + ".json"
+            let data = try Data(contentsOf: folder.appendingPathComponent(jsonName))
+            guard let metadata = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  metadata["file"] as? String == image else {
+                throw ZIPError.invalidFileSet
+            }
+        }
+        try writeFiles(names: names, folder: folder, to: destination)
+    }
+
+    private static func writeFiles(names: [String], folder: URL, to destination: URL) throws {
+        let folderName = folder.lastPathComponent
         var archive = Data()
         var centralDirectory = Data()
 

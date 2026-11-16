@@ -110,6 +110,22 @@ def check_gravity(manifest):
           f"sample offset {gravity['sample_offset_seconds'] * 1000:.1f} ms")
 
 
+def check_high_resolution(high, data):
+    assert high["width"] * high["height"] >= 45_000_000
+    assert high["source_method"] in ("processed_jpeg", "proraw_derived_jpeg")
+    if "lens_correction" in high:
+        assert high["lens_correction"] == (
+            "disabled" if high["source_method"] == "proraw_derived_jpeg" else "system_processed")
+    if "zoom_factor_at_request" in high:
+        assert math.isfinite(high["zoom_factor_at_request"]) and high["zoom_factor_at_request"] >= 1
+    if "lens_position_at_request" in high:
+        assert math.isfinite(high["lens_position_at_request"])
+        assert 0 <= high["lens_position_at_request"] <= 1
+    assert data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9")
+    assert jpeg_info(data, allow_missing_orientation=high["source_method"] == "proraw_derived_jpeg") == (
+        (high["width"], high["height"]), high["exif_orientation"])
+
+
 def jpeg_info(data, allow_missing_orientation=False):
     offset, dimensions, orientation = 2, None, None
     while offset < len(data) - 1:
@@ -165,14 +181,17 @@ def verify(read, names, folder_name):
     if "rgb_48mp" in manifest:
         high = manifest["rgb_48mp"]
         assert high["file"] == "rgb_48mp.jpg"
-        assert high["width"] * high["height"] >= 45_000_000
         assert high["depth_alignment"] == "unverified_separate_capture"
-        assert high["source_method"] in ("processed_jpeg", "proraw_derived_jpeg")
         assert high["requested_at_utc"] > manifest["captured_at_utc"]
-        high_jpeg = read("rgb_48mp.jpg")
-        assert high_jpeg.startswith(b"\xff\xd8") and high_jpeg.endswith(b"\xff\xd9")
-        assert jpeg_info(high_jpeg, allow_missing_orientation=high["source_method"] == "proraw_derived_jpeg") == (
-            (high["width"], high["height"]), high["exif_orientation"])
+        check_high_resolution(high, read("rgb_48mp.jpg"))
+        if "gravity" in high:
+            check_gravity({"gravity": high["gravity"]})
+        if "seconds_after_rgb_capture" in high:
+            assert "captured_host_time_seconds" in manifest
+            assert math.isclose(high["seconds_after_rgb_capture"],
+                                high["captured_host_time_seconds"] - manifest["captured_host_time_seconds"],
+                                abs_tol=0.001)
+            assert high["seconds_after_rgb_capture"] > 0
         print(f"Follow-up RGB: {high['width']}x{high['height']}")
     assert manifest["depth"]["applied_exif_orientation"] == orientation
     assert manifest["depth_calibration_file"] == "depth_calibration.json"
@@ -246,6 +265,39 @@ def verify(read, names, folder_name):
     print(f"Verified capture {capture_id}")
 
 
+def verify_calibration(read, names, folder_name):
+    images = sorted(name for name in names if name.startswith("rgb_") and name.endswith(".jpg"))
+    assert images, "No calibration images"
+    assert set(names) == {
+        name for image in images for name in (image, image[:-4] + ".json")
+    }, "Unexpected or missing calibration files"
+    methods = set()
+    corrections = set()
+    sizes = set()
+    resolutions = set()
+    for image in images:
+        metadata = json.loads(read(image[:-4] + ".json"))
+        assert metadata["file"] == image
+        if image.startswith("rgb_48mp_"):
+            resolutions.add(48)
+            assert metadata["camera_device_type"] == "AVCaptureDeviceTypeBuiltInWideAngleCamera"
+            check_high_resolution(metadata, read(image))
+        else:
+            assert image.startswith("rgb_12mp_")
+            resolutions.add(12)
+            assert metadata["camera_device_type"] == "AVCaptureDeviceTypeBuiltInLiDARDepthCamera"
+            assert metadata["source_method"] == "processed_jpeg"
+            assert metadata["lens_correction"] == "disabled"
+            assert metadata["width"] * metadata["height"] == 4032 * 3024
+            assert jpeg_info(read(image)) == (
+                (metadata["width"], metadata["height"]), metadata["exif_orientation"])
+        methods.add(metadata["source_method"])
+        corrections.add(metadata["lens_correction"])
+        sizes.add(tuple(sorted((metadata["width"], metadata["height"]))))
+    assert len(methods) == len(corrections) == len(sizes) == len(resolutions) == 1, "Mixed calibration capture settings"
+    print(f"Verified {len(images)} calibration images in {folder_name}")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run without Python -O; verification uses assertions")
@@ -253,8 +305,12 @@ def main():
     parser.add_argument("capture", type=Path, help="Capture folder or exported ZIP")
     path = parser.parse_args().capture
     if path.is_dir():
-        verify(lambda name: (path / name).read_bytes(),
-               [item.name for item in path.iterdir() if item.is_file()], path.name)
+        if (path / "capture.json").exists():
+            verify(lambda name: (path / name).read_bytes(),
+                   [item.name for item in path.iterdir() if item.is_file()], path.name)
+        else:
+            verify_calibration(lambda name: (path / name).read_bytes(),
+                               [item.name for item in path.iterdir()], path.name)
     else:
         with zipfile.ZipFile(path) as archive:
             assert archive.testzip() is None, "ZIP checksum mismatch"
@@ -266,7 +322,11 @@ def main():
             folder_name = folders.pop()
             assert all(entry.startswith(folder_name + "/") for entry in entries)
             names = [entry[len(folder_name) + 1:] for entry in entries]
-            verify(lambda name: archive.read(folder_name + "/" + name), names, folder_name)
+            read = lambda name: archive.read(folder_name + "/" + name)
+            if "capture.json" in names:
+                verify(read, names, folder_name)
+            else:
+                verify_calibration(read, names, folder_name)
 
 
 if __name__ == "__main__":
