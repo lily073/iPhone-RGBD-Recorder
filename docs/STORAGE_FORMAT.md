@@ -1,4 +1,4 @@
-# RGBD静止画の保存形式と経緯
+# RGBD静止画の保存形式
 
 ## 現行アプリの新規撮影
 
@@ -20,4 +20,4 @@
 
 ## 保存形式の履歴
 
-[過去の保存形式と当時の読み出し例](STORAGE_FORMAT_HISTORY.md)を参照。
+[過去の保存形式と当時の読み出し例](archive/STORAGE_FORMAT_HISTORY.md)を参照。

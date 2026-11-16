@@ -1,5 +1,16 @@
+# macOS and local Xcode state
 .DS_Store
-Exports/
 xcuserdata/
 *.xcuserstate
 DerivedData/
+
+# Captures copied from the iPhone for local inspection
+Captures/
+Exports/
+
+# Keep documentation images out of Git unless reviewed and force-added
+/docs/**/*.png
+/docs/**/*.jpg
+/docs/**/*.jpeg
+/docs/**/*.heic
+/docs/**/*.webp

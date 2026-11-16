@@ -5,7 +5,7 @@ import UIKit
 
 // Owns capture folders and transfer archives; called only from the recorder queue.
 final class CaptureStore {
-    func save(photo: AVCapturePhoto, context: CaptureContext, selectedDepthFormat: OSType?) throws -> (Int, Int, Int, Int, String?) {
+    func save(photo: AVCapturePhoto, context: CaptureContext, selectedDepthFormat: OSType?) throws -> String? {
         guard let jpeg = photo.fileDataRepresentation(),
               let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
@@ -13,16 +13,7 @@ final class CaptureStore {
               let rgbHeight = properties[kCGImagePropertyPixelHeight as String] as? Int,
               let orientation = properties[kCGImagePropertyOrientation as String] as? Int,
               (1...8).contains(orientation) else { throw RecorderError.message("JPEGまたはExif向きを読み取れません") }
-        let processed = try processDepth(photo: photo, orientation: orientation, id: context.id)
-        let rawDepth = processed.rawDepth
-        let metricDepth = processed.metricDepth
-        let hdis = processed.hdis
-        let hdep = processed.hdep
-        let png = processed.png
-        let nativeWidth = processed.nativeWidth
-        let nativeHeight = processed.nativeHeight
-        let width = processed.width
-        let height = processed.height
+        let processed = try processDepth(photo: photo, orientation: orientation)
         let captures = documents().appendingPathComponent("Captures", isDirectory: true)
         try FileManager.default.createDirectory(at: captures, withIntermediateDirectories: true)
         let staging = captures.appendingPathComponent(".pending-\(context.id)", isDirectory: true)
@@ -30,9 +21,9 @@ final class CaptureStore {
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: staging) }
         try jpeg.write(to: staging.appendingPathComponent("rgb.jpg"), options: .atomic)
-        try hdis.write(to: staging.appendingPathComponent("depth_hdis.bin"), options: .atomic)
-        try hdep.write(to: staging.appendingPathComponent("depth_hdep.bin"), options: .atomic)
-        try png.write(to: staging.appendingPathComponent("depth.png"), options: .atomic)
+        try processed.hdis.write(to: staging.appendingPathComponent("depth_hdis.bin"), options: .atomic)
+        try processed.hdep.write(to: staging.appendingPathComponent("depth_hdep.bin"), options: .atomic)
+        try processed.png.write(to: staging.appendingPathComponent("depth.png"), options: .atomic)
         try writeJSON(["capture_id": context.id,
                        "source": "AVDepthData.cameraCalibrationData",
                        "native": processed.nativeCalibrationJSON,
@@ -41,7 +32,7 @@ final class CaptureStore {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        let accuracy = rawDepth.depthDataAccuracy == .absolute ? "absolute" : "relative"
+        let accuracy = processed.rawDepth.depthDataAccuracy == .absolute ? "absolute" : "relative"
         let metadata: [String: Any] = [
             "capture_id": context.id, "capture_folder": context.folderName,
             "captured_at_utc": formatter.string(from: context.date),
@@ -49,25 +40,25 @@ final class CaptureStore {
             "camera_device_type": AVCaptureDevice.DeviceType.builtInLiDARDepthCamera.rawValue,
             "rgb": ["file": "rgb.jpg", "width": rgbWidth, "height": rgbHeight,
                     "exif_orientation": orientation, "coordinate_system": "encoded_jpeg_raster"],
-            "depth_hdis": ["file": "depth_hdis.bin", "width": nativeWidth, "height": nativeHeight,
+            "depth_hdis": ["file": "depth_hdis.bin", "width": processed.nativeWidth, "height": processed.nativeHeight,
                            "fourcc": "hdis", "unit": "inverse_meters", "sample_type": "float16",
                            "byte_order": "little_endian", "row_layout": "packed_no_padding",
                            "coordinate_system": "native_depth_map_unrotated",
                            "calibration_file": "depth_calibration.json", "calibration_section": "native"],
-            "depth_hdep": ["file": "depth_hdep.bin", "width": nativeWidth, "height": nativeHeight,
+            "depth_hdep": ["file": "depth_hdep.bin", "width": processed.nativeWidth, "height": processed.nativeHeight,
                            "fourcc": "hdep", "unit": "meters", "sample_type": "float16",
                            "byte_order": "little_endian", "row_layout": "packed_no_padding",
                            "coordinate_system": "native_depth_map_unrotated",
                            "converted_from": "depth_hdis.bin",
                            "calibration_file": "depth_calibration.json", "calibration_section": "native"],
-            "depth": ["file": "depth.png", "width": width, "height": height,
+            "depth": ["file": "depth.png", "width": processed.width, "height": processed.height,
                       "selected_fourcc": selectedDepthFormat.map(fourCC) ?? "unknown",
                       "active_fourcc_at_capture": context.activeDepthFormatFourCC,
-                      "source_fourcc": fourCC(rawDepth.depthDataType), "converted_fourcc": fourCC(metricDepth.depthDataType),
+                      "source_fourcc": fourCC(processed.rawDepth.depthDataType), "converted_fourcc": fourCC(processed.metricDepth.depthDataType),
                       "encoding": "png_gray16", "unit": "mm",
                       "invalid_value": 0,
                       "source_invalid_count": processed.invalidCount, "out_of_range_count": processed.outOfRangeCount,
-                      "accuracy": accuracy, "filtered": rawDepth.isDepthDataFiltered,
+                      "accuracy": accuracy, "filtered": processed.rawDepth.isDepthDataFiltered,
                       "applied_exif_orientation": orientation,
                       "calibration_section": "png_oriented",
                       "coordinate_system": "depth_map_after_exif_orientation"],
@@ -91,7 +82,7 @@ final class CaptureStore {
         } catch {
             zipError = error.localizedDescription
         }
-        return (rgbWidth, rgbHeight, width, height, zipError)
+        return zipError
     }
 
     func nextFolderName(for date: Date) -> String {

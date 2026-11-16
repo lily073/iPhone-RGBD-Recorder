@@ -228,8 +228,8 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
                       photo.resolvedSettings.uniqueID == context.requestID else {
                     throw RecorderError.message("撮影要求IDが一致しません")
                 }
-                let result = try self.store.save(photo: photo, context: context, selectedDepthFormat: self.selectedDepthFormat)
-                let zipError = result.4.map { "\nZIP作成失敗: \($0)" } ?? ""
+                let zipError = try self.store.save(photo: photo, context: context, selectedDepthFormat: self.selectedDepthFormat)
+                    .map { "\nZIP作成失敗: \($0)" } ?? ""
                 self.finish("保存完了: \(context.folderName)\(zipError)")
             } catch {
                 self.finish("保存失敗: \(error.localizedDescription)")

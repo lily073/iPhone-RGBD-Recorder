@@ -4,7 +4,7 @@
 
 同じ端末のLiDARカメラで`activeDepthDataFormat`に`hdep`（DepthFloat16）を設定した実機プローブを確認した。起動後の実際の設定値は`hdep`で、12MP JPEGとDepthを同時取得した2回の静止画では`AVCapturePhoto.depthData.depthDataType`がいずれも`hdis`だった。撮影時刻は13:51:53 UTCと13:55:27 UTC。JPEGは両方4032×3024、DepthはExif回転後576×768だった。アプリが保存前にAVFoundationで変換した形式は両方`fdep`である。従って、この端末・設定で`AVCapturePhotoOutput`を使う限り、カメラ形式を`hdep`にしても写真コールバックの元Depthが`hdep`になるとは確認できず、今回の2件では`hdis`だった。プローブは起動後の設定を記録しているが、シャッター時点のカメラ設定は記録していない。現行アプリは`active_fourcc_at_capture`を追加して、その点を区別できるようにした。
 
-以下は2026-11-14の診断結果。ここから先の「現在」「未解決」は当日の調査時点を指す。現行アプリの保存形式は[保存形式](STORAGE_FORMAT.md)を参照。
+以下は2026-11-14の診断結果。ここから先の「現在」「未解決」は当日の調査時点を指す。現行アプリの保存形式は[保存形式](../STORAGE_FORMAT.md)を参照。
 
 端末: iPhone 17 Pro / iOS 26.6。RGBDProbe のDocumentsから、6条件を2セット、計12回の撮影結果を確認した。各結果のJPEGはJPEGシグネチャを持ち、`request.json` と `result_1.json` の撮影要求IDは一致した。
 

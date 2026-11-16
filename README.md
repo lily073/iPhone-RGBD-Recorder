@@ -1,27 +1,55 @@
-# RGBDRecorder（RGB + LiDAR 静止画レコーダー）
+# RGBDRecorder
 
-独立したiPhoneアプリです。1回のシャッターでAVFoundationのJPEG、LiDAR Depth、Depth側較正を取得します。実機で確認済みの12MP同時撮影条件を基に、カメラのDepth形式に`hdep`を要求します。JPEGとDepthの画素位置合わせは未検証です。
+LiDAR搭載iPhoneで、1回の撮影からRGB写真、Depth、Depth側の較正データを保存するアプリです。RGBとDepthのライブプレビューを切り替えられます。RGBとDepthの画素単位の位置合わせ、3D投影精度は未検証です。
 
-旧名称はRGBDProbeです。アプリの識別子は`com.takahashi.rgbdrecorder`です。旧アプリ（`com.takahashi.rgbdprobe`）とは別アプリとしてインストールされ、旧アプリ内の`Captures`と`Exports`は自動で移りません。旧アプリを削除する前に、必要なZIPをFilesなどへ退避してください。
+## 動作条件と起動
 
-12MP写真に対応するカメラ形式の中から`hdep`（Float16）を選びます。静止画コールバックでは`hdis`が届く実機結果があるため、受信した`hdis`をそのまま保存し、AVFoundationで`hdep`へ変換したFloat16値も別に保存します。さらにそのメートル値からmm単位の`depth.png`を作ります。`hdis`以外が届いた場合や`hdep`への変換が使えない場合は保存失敗とします。`capture.json`の`depth.selected_fourcc`は設定を要求した形式、`active_fourcc_at_capture`は撮影時のカメラ設定、`source_fourcc`は実際に受け取った形式、`converted_fourcc`はPNG化に使った形式です。
+- LiDAR搭載iPhone、iOS 17以降
+- Xcodeで [`RGBDRecorder.xcodeproj`](RGBDRecorder/RGBDRecorder.xcodeproj) を開き、実機にビルドして起動
+- 初回起動時にカメラ権限を許可
 
-## 撮影
+アプリは12MP写真（4032×3024）とFloat16 Depth（`hdep`）に対応するカメラ形式を選びます。この組み合わせを利用できない端末では撮影できません。画面のプレビューをタップするとRGBとDepthが切り替わり、下の丸いボタンで撮影します。Depthプレビューでは近距離が明るく、遠距離が暗く、無効画素が市松模様になります。映像全体を表示するため、向きによって黒い余白が生じます。
 
-1. `RGBDRecorder/RGBDRecorder.xcodeproj`をXcodeで開き、LiDAR搭載iPhoneで実行します。
-2. カメラ権限を許可します。RGBプレビューをタップするとDepth表示に切り替わり、再度タップするとRGBに戻ります。どちらの表示でも画面下の丸い撮影ボタンを押せます。画面に「保存完了」と撮影日時名のフォルダが表示された場合だけ完成セットです。プレビューは映像全体を収めて表示するため、端末の向きによって周囲に黒い余白ができます。Depthは近距離を明るく、遠距離を暗く表示し、無効画素は白黒の市松模様で示します。
-3. Filesの「このiPhone内 › RGBDRecorder › Captures › <撮影日時>」にある6ファイルを確認します。新しいフォルダ名は例として`2026-11-15_14-32-08`です。同じ秒に撮ると`_2`などが付きます。UUIDはJSON内の`capture_id`として残ります。
+「保存完了: <撮影日時>」が表示された撮影だけが完成セットです。ZIP作成だけに失敗した場合は、その旨も画面に表示され、撮影フォルダは残ります。
 
-## Windowsなどへ送るZIP
+## 保存ファイル
 
-撮影が成功すると「このiPhone内 › RGBDRecorder › Exports › <撮影日時>.zip」も作ります。ZIPには同じ名前の撮影フォルダとその6ファイルだけを入れ、`__MACOSX`や`._`で始まる付随ファイルを入れません。OneDriveの「ファイルをアップロード」から、このZIPを1ファイルとして選べます。
+Filesの「このiPhone内 › RGBDRecorder」に次の2つが作られます。
 
-各セットには`rgb.jpg`（元のJPEG）、`depth_hdis.bin`（受信したFloat16視差、1/m）、`depth_hdep.bin`（変換後のFloat16距離、m）、`depth.png`（16-bitグレースケール、mm、0は無効）、`depth_calibration.json`、`capture.json`があります。較正JSONは1つで、`native`が未回転の2つの`.bin`用、`png_oriented`がExif向きに回転したPNG用です。形式は[保存形式](docs/STORAGE_FORMAT.md)の「現行アプリの新規撮影」に従います。JPEGとDepthの精密な画素位置合わせは未検証です。途中書き込みは`.pending-<UUID>`内で行い、6ファイルが揃ってから撮影日時名のフォルダに移動します。失敗した撮影は完成セットにしません。
+```text
+Captures/<撮影日時>/
+├── rgb.jpg                 元のJPEG
+├── depth_hdis.bin          受信したFloat16視差（1/m）
+├── depth_hdep.bin          変換したFloat16距離（m）
+├── depth.png               Exif向きに回転した16-bit距離画像（mm、0は無効）
+├── depth_calibration.json  Depth側の未回転・PNG向け較正
+└── capture.json            撮影条件、寸法、形式、各ファイルの情報
+Exports/<撮影日時>.zip       上記フォルダと6ファイルをまとめたZIP
+```
 
-PCではPython 3で`python tools/verify_capture.py <撮影日時>.zip`を実行すると、ZIPのCRCとファイル構成、JPEGの実寸とExif向き、Float16画素数、16-bit Depth PNGの実画素値と回転、較正ID・対象・基本値を確認できます。`.bin`は行の余白を除いたリトルエンディアンFloat16値の連続配列です。
+フォルダ名はローカル時刻の `yyyy-MM-dd_HH-mm-ss` で、同じ秒に複数撮ると `_2` などが付きます。撮影IDは `capture.json` の `capture_id` に記録します。書き込みは `.pending-<UUID>` 内で行い、6ファイルが揃ってから完成フォルダに移します。ZIPには `__MACOSX` や `._` ファイルを含めません。
 
-現行6ファイル形式の縦・横撮影結果は[実機検証](docs/VALIDATION_2026-11-16.md)に記録しています。過去の調査は[実機結果](docs/DEVICE_FINDINGS_2026-11-14.md)、v2の輪郭比較は[重ね合わせ](docs/ALIGNMENT_CHECK_2026-11-15.md)を参照してください。画素単位の位置合わせと3D投影精度は未検証です。
+実機では `hdep` を要求しても静止画コールバックで `hdis` が届いています。受信値を `depth_hdis.bin` に保存し、AVFoundationで `hdep` に変換して `depth_hdep.bin` と `depth.png` を作ります。`hdis` が届かない場合や変換できない場合は保存失敗になります。詳細な値・座標系・較正の定義は[保存形式](docs/STORAGE_FORMAT.md)を参照してください。
 
-## ソース構成
+## PCでの検証
 
-`RGBDRecorderApp.swift`は画面、`RGBDRecorder.swift`はカメラ設定と撮影コールバック、`LiveDepthPreview.swift`は表示専用のDepth変換、`DepthEncoding.swift`は保存用Depth変換とPNG化、`CaptureStore.swift`は6ファイル保存と撮影時のZIP作成、`CleanZIPWriter.swift`はZIPの書き出しを担当します。
+ZIPをWindowsなどに転送し、Python 3で次を実行します。撮影フォルダも指定できます。
+
+```sh
+python3 tools/verify_capture.py path/to/capture.zip
+```
+
+検証スクリプトはZIPのCRCとファイル構成、JPEGの寸法・Exif、Float16画素数、Depth PNGの画素値・回転、較正情報を確認します。`.bin` は行の余白を除いたリトルエンディアンFloat16の連続配列です。実機で確認した結果と未検証項目は[実機検証](docs/VALIDATION_2026-11-16.md)に記録しています。
+
+## リポジトリ構成
+
+| 場所 | 内容 |
+| --- | --- |
+| `RGBDRecorder/RGBDRecorderApp.swift` | SwiftUI画面とRGBプレビュー |
+| `RGBDRecorder/RGBDRecorder.swift` | カメラ設定、撮影制御、状態 |
+| `RGBDRecorder/LiveDepthPreview.swift` | ライブDepth表示 |
+| `RGBDRecorder/DepthEncoding.swift` | 保存用Depth変換と較正、PNG化 |
+| `RGBDRecorder/CaptureStore.swift` | 撮影セットの保存 |
+| `RGBDRecorder/CleanZIPWriter.swift` | 転送用ZIPの生成 |
+| `tools/verify_capture.py` | 保存セットのPC側検証 |
+| `docs/` | 現行の保存形式と実機検証。過去の調査は[archive](docs/archive/README.md) |

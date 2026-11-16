@@ -18,7 +18,7 @@ struct ProcessedDepth {
     let pngCalibrationJSON: [String: Any]
 }
 
-func processDepth(photo: AVCapturePhoto, orientation: Int, id: String) throws -> ProcessedDepth {
+func processDepth(photo: AVCapturePhoto, orientation: Int) throws -> ProcessedDepth {
     guard let rawDepth = photo.depthData,
           CVPixelBufferGetWidth(rawDepth.depthDataMap) > 0,
           CVPixelBufferGetHeight(rawDepth.depthDataMap) > 0,
@@ -61,13 +61,8 @@ func processDepth(photo: AVCapturePhoto, orientation: Int, id: String) throws ->
     let png = try encodeGray16(pixels.values, width: width, height: height)
     try verifyGray16(png, expected: pixels.values, width: width, height: height)
 
-    var nativeCalibrationJSON = try calibrationJSON(nativeCalibration, id: id)
-    nativeCalibrationJSON["applies_to"] = ["depth_hdis.bin", "depth_hdep.bin"]
-    nativeCalibrationJSON.removeValue(forKey: "capture_id")
-    nativeCalibrationJSON.removeValue(forKey: "source")
-    var pngCalibrationJSON = try calibrationJSON(calibration, id: id)
-    pngCalibrationJSON.removeValue(forKey: "capture_id")
-    pngCalibrationJSON.removeValue(forKey: "source")
+    let nativeCalibrationJSON = try calibrationJSON(nativeCalibration, appliesTo: ["depth_hdis.bin", "depth_hdep.bin"])
+    let pngCalibrationJSON = try calibrationJSON(calibration, appliesTo: "depth.png")
     return ProcessedDepth(rawDepth: rawDepth, metricDepth: metricDepth,
                           hdis: hdis, hdep: hdep, png: png,
                           nativeWidth: nativeWidth, nativeHeight: nativeHeight,
@@ -173,7 +168,7 @@ private func verifyGray16(_ png: Data, expected: [UInt16], width: Int, height: I
     guard actual == wanted else { throw RecorderError.message("PNGの画素値が読み戻しで変化しました") }
 }
 
-private func calibrationJSON(_ calibration: AVCameraCalibrationData, id: String) throws -> [String: Any] {
+private func calibrationJSON(_ calibration: AVCameraCalibrationData, appliesTo: Any) throws -> [String: Any] {
     func table(_ data: Data?) throws -> [Double] {
         guard let data, !data.isEmpty, data.count % MemoryLayout<Float>.size == 0 else {
             throw RecorderError.message("歪みLUTが欠けているか不正です")
@@ -188,8 +183,7 @@ private func calibrationJSON(_ calibration: AVCameraCalibrationData, id: String)
                   k.columns.2.x, k.columns.2.y, k.columns.2.z]
     guard matrix.allSatisfy(\.isFinite), calibration.lensDistortionCenter.x.isFinite,
           calibration.lensDistortionCenter.y.isFinite else { throw RecorderError.message("Depth較正に非有限値があります") }
-    return ["capture_id": id, "applies_to": "depth.png",
-            "source": "AVDepthData.cameraCalibrationData",
+    return ["applies_to": appliesTo,
             "intrinsic_matrix_column_major": matrix.map(Double.init),
             "intrinsic_matrix_reference_dimensions": ["width": calibration.intrinsicMatrixReferenceDimensions.width,
                                                        "height": calibration.intrinsicMatrixReferenceDimensions.height],
