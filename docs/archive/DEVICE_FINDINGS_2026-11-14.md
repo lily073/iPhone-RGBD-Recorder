@@ -27,7 +27,7 @@ Depth側較正は48MPボタンの4回すべてで存在した。Kは列優先で
 | 11:58:34 normal | 2887.9883 | 2004.4893 | 1515.1838 |
 | 11:58:44 cal | 2889.2329 | 1999.9448 | 1510.9686 |
 
-RGB写真側の `AVCapturePhoto.cameraCalibrationData` は全12回で `null`。LiDAR仮想カメラには構成カメラが1台だけと報告され、構成カメラ別写真配信と写真側較正配信の対応フラグが `false`。そのためUIの「RGB較正を要求」をオンにした6回も、APIへの較正要求は発行されていない。Depth側のKをJPEGのKとして流用する根拠は得られていない。
+RGB写真側の `AVCapturePhoto.cameraCalibrationData` は全12回で `null`。LiDAR仮想カメラには構成カメラが1台だけと報告され、構成カメラ別写真配信と写真側較正配信の対応フラグが `false`。そのためUIの「RGB較正を要求」をオンにした6回も、APIへの較正要求は発行されていない。Depth側のKをJPEGのKとして流用する根拠は得られていない。（2026-11-16訂正：写真側較正は構成カメラ2台以上でしか配信されないためLiDARカメラでは常に`null`になり、根拠の欠如を意味しない。SDKは`AVDepthData.cameraCalibrationData`をDepthが位置合わせされたカメラの較正と定義しており、KはRGB広角カメラのKと解釈する。[保存形式](../STORAGE_FORMAT.md)参照）
 
 少なくとも「1回の静止画撮影から12MP以上のJPEGとLiDAR Depthを同時取得」は48MPボタンの4回で実証された。実際のJPEGは約12.19MPで、24MPと48MPの保存は未達。RGB写真側の較正との同時取得も未達。
 

@@ -6,6 +6,6 @@
 
 | 資料 | 残す理由 |
 | --- | --- |
-| [STORAGE_FORMAT_HISTORY.md](STORAGE_FORMAT_HISTORY.md) | v1〜v3の仕様と変更の経緯。旧撮影セットを読む場合の参照用 |
-| [DEVICE_FINDINGS_2026-11-14.md](DEVICE_FINDINGS_2026-11-14.md) | 12MP・Depth形式の選択と、写真側較正・高解像度撮影に関する実機調査 |
-| [ALIGNMENT_CHECK_2026-11-15.md](ALIGNMENT_CHECK_2026-11-15.md) | v2でのRGB/Depth輪郭比較の方法・結果・限界。比較画像はリポジトリに含めない |
+| [DEVICE_FINDINGS_2026-11-14.md](DEVICE_FINDINGS_2026-11-14.md) | 12MP・Depth形式の選択と、写真側較正・高解像度撮影に関する実機調査。Depthあり12MP／なし48MPの実測は48MP対応の検討に使う |
+
+旧保存形式（v1〜v3）の仕様とRGB/Depth輪郭比較の記録は削除した。必要ならgitの履歴から参照できる。

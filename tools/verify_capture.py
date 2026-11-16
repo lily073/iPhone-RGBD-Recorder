@@ -18,7 +18,6 @@ FILES = {
     "depth_calibration.json",
     "capture.json",
 }
-OLDER_FILES = FILES | {"depth_native_calibration.json"}
 
 
 def png_pixels(data):
@@ -89,6 +88,28 @@ def check_calibration(calibration):
         assert values and all(math.isfinite(v) for v in values)
 
 
+def check_gravity(manifest):
+    gravity = manifest.get("gravity")
+    if gravity is None:
+        print("Gravity: not recorded (capture predates gravity recording)")
+        return
+    assert gravity["source"] == "CMDeviceMotion.gravity"
+    if not gravity["available"]:
+        assert gravity["reason"], "Unavailable gravity needs a reason"
+        print(f"Gravity: unavailable ({gravity['reason']})")
+        return
+    assert gravity["unit"] == "g"
+    assert abs(gravity["sample_offset_seconds"]) <= 0.1
+    device, camera = gravity["device_frame"], gravity["camera_frame"]
+    assert len(device) == len(camera) == 3 and all(math.isfinite(v) for v in device + camera)
+    assert abs(math.hypot(*device) - 1) < 0.05, "Gravity is not a unit vector"
+    assert camera == [-device[1], -device[0], -device[2]], "Camera-frame gravity does not match device frame"
+    tilt = math.degrees(math.acos(max(-1.0, min(1.0, -camera[2] / math.hypot(*camera)))))
+    print(f"Gravity (camera frame): {[round(v, 4) for v in camera]}; "
+          f"optical axis is {tilt:.1f} deg from straight up; "
+          f"sample offset {gravity['sample_offset_seconds'] * 1000:.1f} ms")
+
+
 def jpeg_info(data):
     offset, dimensions, orientation = 2, None, None
     while offset < len(data) - 1:
@@ -127,9 +148,7 @@ def jpeg_info(data):
 
 def verify(read, names, folder_name):
     manifest = json.loads(read("capture.json"))
-    older_layout = "depth_native_calibration_file" in manifest
-    expected = OLDER_FILES if older_layout else FILES
-    assert set(names) == expected, f"Unexpected files: {sorted(set(names) ^ expected)}"
+    assert set(names) == FILES, f"Unexpected files: {sorted(set(names) ^ FILES)}"
     assert manifest["capture_folder"] == folder_name
     capture_id = manifest["capture_id"]
 
@@ -151,10 +170,8 @@ def verify(read, names, folder_name):
         assert info["byte_order"] == "little_endian"
         assert info["row_layout"] == "packed_no_padding"
         assert info["coordinate_system"] == "native_depth_map_unrotated"
-        assert info["calibration_file"] == (
-            "depth_native_calibration.json" if older_layout else "depth_calibration.json")
-        if not older_layout:
-            assert info["calibration_section"] == "native"
+        assert info["calibration_file"] == "depth_calibration.json"
+        assert info["calibration_section"] == "native"
         width, height = info["width"], info["height"]
         assert isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0
         assert info["file"] == f"depth_{fourcc}.bin"
@@ -200,19 +217,15 @@ def verify(read, names, folder_name):
     assert manifest["depth"]["out_of_range_count"] == outside
 
     calibration = json.loads(read("depth_calibration.json"))
-    if older_layout:
-        native_cal = json.loads(read("depth_native_calibration.json"))
-        oriented_cal = calibration
-        assert native_cal["capture_id"] == oriented_cal["capture_id"] == capture_id
-    else:
-        assert calibration["capture_id"] == capture_id
-        assert manifest["depth"]["calibration_section"] == "png_oriented"
-        native_cal = calibration["native"]
-        oriented_cal = calibration["png_oriented"]
+    assert calibration["capture_id"] == capture_id
+    assert manifest["depth"]["calibration_section"] == "png_oriented"
+    native_cal = calibration["native"]
+    oriented_cal = calibration["png_oriented"]
     assert native_cal["applies_to"] == ["depth_hdis.bin", "depth_hdep.bin"]
     assert oriented_cal["applies_to"] == "depth.png"
     for calibration in (native_cal, oriented_cal):
         check_calibration(calibration)
+    check_gravity(manifest)
     print(f"RGB: {manifest['rgb']['width']}x{manifest['rgb']['height']}; depth PNG: {png_width}x{png_height}")
     print(f"Verified capture {capture_id}")
 

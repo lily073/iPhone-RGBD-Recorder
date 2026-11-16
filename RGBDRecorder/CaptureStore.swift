@@ -5,7 +5,8 @@ import UIKit
 
 // Owns capture folders and transfer archives; called only from the recorder queue.
 final class CaptureStore {
-    func save(photo: AVCapturePhoto, context: CaptureContext, selectedDepthFormat: OSType?) throws -> String? {
+    func save(photo: AVCapturePhoto, context: CaptureContext, gravity: [String: Any],
+              selectedDepthFormat: OSType?) throws -> String? {
         guard let jpeg = photo.fileDataRepresentation(),
               let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
@@ -63,13 +64,13 @@ final class CaptureStore {
                       "calibration_section": "png_oriented",
                       "coordinate_system": "depth_map_after_exif_orientation"],
             "depth_calibration_file": "depth_calibration.json",
+            "gravity": gravity,
             "rgb_depth_alignment": "unverified"
         ]
         // The manifest is written last. The readable folder appears only after all six files exist.
         try writeJSON(metadata, at: staging.appendingPathComponent("capture.json"))
         guard try FileManager.default.contentsOfDirectory(atPath: staging.path).sorted() ==
-                ["capture.json", "depth.png", "depth_calibration.json", "depth_hdep.bin",
-                 "depth_hdis.bin", "rgb.jpg"] else {
+                CleanZIPWriter.captureFileNames.sorted() else {
             throw RecorderError.message("保存ファイルが揃っていません")
         }
         try FileManager.default.moveItem(at: staging, to: complete)

@@ -38,6 +38,7 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     private var selectedDepthFormat: OSType?
     private var context: CaptureContext?
     private let store = CaptureStore()
+    private let motion = MotionRecorder()
 
     func attachPreview(_ layer: AVCaptureVideoPreviewLayer) {
         previewLayer = layer
@@ -166,6 +167,7 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
             rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: nil)
             configurePreviewRotation()
             session.startRunning()
+            motion.start()
             // The successful device probe waited for the photo/depth pipeline to settle.
             queue.asyncAfter(deadline: .now() + 2) {
                 DispatchQueue.main.async { self.ready = true; self.status = "" }
@@ -228,13 +230,23 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
                       photo.resolvedSettings.uniqueID == context.requestID else {
                     throw RecorderError.message("撮影要求IDが一致しません")
                 }
-                let zipError = try self.store.save(photo: photo, context: context, selectedDepthFormat: self.selectedDepthFormat)
+                let gravity = self.motion.gravityRecord(atHostTime: self.hostSeconds(photo.timestamp))
+                let zipError = try self.store.save(photo: photo, context: context, gravity: gravity,
+                                                   selectedDepthFormat: self.selectedDepthFormat)
                     .map { "\nZIP作成失敗: \($0)" } ?? ""
                 self.finish("保存完了: \(context.folderName)\(zipError)")
             } catch {
                 self.finish("保存失敗: \(error.localizedDescription)")
             }
         }
+    }
+
+    /// Converts a capture timestamp to host-clock seconds, the clock CoreMotion timestamps use.
+    private func hostSeconds(_ time: CMTime) -> TimeInterval? {
+        guard time.isValid, time.isNumeric else { return nil }
+        let host = CMClockGetHostTimeClock()
+        let converted = CMSyncConvertTime(time, from: session.synchronizationClock ?? host, to: host)
+        return converted.isValid ? CMTimeGetSeconds(converted) : nil
     }
 
     private func finish(_ message: String) {
