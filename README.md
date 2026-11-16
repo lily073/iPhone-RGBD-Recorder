@@ -9,12 +9,12 @@
 ## 撮影
 
 1. `RGBDRecorder/RGBDRecorder.xcodeproj`をXcodeで開き、LiDAR搭載iPhoneで実行します。
-2. カメラ権限を許可し、「撮影して保存」を押します。画面に「保存完了」と撮影日時名のフォルダが表示された場合だけ完成セットです。
+2. カメラ権限を許可します。RGBプレビューをタップするとDepth表示に切り替わり、再度タップするとRGBに戻ります。どちらの表示でも画面下の丸い撮影ボタンを押せます。画面に「保存完了」と撮影日時名のフォルダが表示された場合だけ完成セットです。プレビューは映像全体を収めて表示するため、端末の向きによって周囲に黒い余白ができます。Depthは近距離を明るく、遠距離を暗く表示し、無効画素は白黒の市松模様で示します。
 3. Filesの「このiPhone内 › RGBDRecorder › Captures › <撮影日時>」にある6ファイルを確認します。新しいフォルダ名は例として`2026-11-15_14-32-08`です。同じ秒に撮ると`_2`などが付きます。UUIDはJSON内の`capture_id`として残ります。
 
 ## Windowsなどへ送るZIP
 
-撮影が成功すると「このiPhone内 › RGBDRecorder › Exports › <撮影日時>.zip」も作ります。ZIPには同じ名前の撮影フォルダとその6ファイルだけを入れ、`__MACOSX`や`._`で始まる付随ファイルを入れません。OneDriveの「ファイルをアップロード」から、このZIPを1ファイルとして選べます。アプリ内の「保存済み撮影をZIP化」は、既存の4ファイル形式と、較正JSONが2つある旧7ファイル形式にも対応します。既存フォルダの名前や中身は変わりません。
+撮影が成功すると「このiPhone内 › RGBDRecorder › Exports › <撮影日時>.zip」も作ります。ZIPには同じ名前の撮影フォルダとその6ファイルだけを入れ、`__MACOSX`や`._`で始まる付随ファイルを入れません。OneDriveの「ファイルをアップロード」から、このZIPを1ファイルとして選べます。
 
 各セットには`rgb.jpg`（元のJPEG）、`depth_hdis.bin`（受信したFloat16視差、1/m）、`depth_hdep.bin`（変換後のFloat16距離、m）、`depth.png`（16-bitグレースケール、mm、0は無効）、`depth_calibration.json`、`capture.json`があります。較正JSONは1つで、`native`が未回転の2つの`.bin`用、`png_oriented`がExif向きに回転したPNG用です。形式は[保存形式](docs/STORAGE_FORMAT.md)の「現行アプリの新規撮影」に従います。JPEGとDepthの精密な画素位置合わせは未検証です。途中書き込みは`.pending-<UUID>`内で行い、6ファイルが揃ってから撮影日時名のフォルダに移動します。失敗した撮影は完成セットにしません。
 
@@ -24,4 +24,4 @@ PCではPython 3で`python tools/verify_capture.py <撮影日時>.zip`を実行�
 
 ## ソース構成
 
-`RGBDRecorderApp.swift`は画面、`RGBDRecorder.swift`はカメラ設定と撮影コールバック、`DepthEncoding.swift`はDepth変換とPNG化、`CaptureStore.swift`は6ファイル保存と既存撮影のZIP化、`CleanZIPWriter.swift`はZIPの書き出しを担当します。現時点でライブプレビューはありません。撮影セッションは後からRGBプレビューを接続できる形で公開しています。
+`RGBDRecorderApp.swift`は画面、`RGBDRecorder.swift`はカメラ設定と撮影コールバック、`LiveDepthPreview.swift`は表示専用のDepth変換、`DepthEncoding.swift`は保存用Depth変換とPNG化、`CaptureStore.swift`は6ファイル保存と撮影時のZIP作成、`CleanZIPWriter.swift`はZIPの書き出しを担当します。

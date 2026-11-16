@@ -94,24 +94,6 @@ final class CaptureStore {
         return (rgbWidth, rgbHeight, width, height, zipError)
     }
 
-    func exportExistingCaptures() throws -> (Int, Int) {
-        let captures = documents().appendingPathComponent("Captures", isDirectory: true)
-        let exports = documents().appendingPathComponent("Exports", isDirectory: true)
-        try FileManager.default.createDirectory(at: exports, withIntermediateDirectories: true)
-        let folders = try FileManager.default.contentsOfDirectory(at: captures,
-            includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
-            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true &&
-                      FileManager.default.fileExists(atPath: $0.appendingPathComponent("capture.json").path) }
-        var created = 0, failed = 0
-        for folder in folders {
-            let destination = exports.appendingPathComponent("\(folder.lastPathComponent).zip")
-            if FileManager.default.fileExists(atPath: destination.path) { continue }
-            do { try CleanZIPWriter.writeCapture(folder: folder, to: destination); created += 1 }
-            catch { failed += 1 }
-        }
-        return (created, failed)
-    }
-
     func nextFolderName(for date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")

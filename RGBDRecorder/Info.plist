@@ -20,5 +20,7 @@
 	<string>RGB写真とLiDAR Depthの撮影にカメラを使います。</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
+	<key>UILaunchScreen</key>
+	<dict/>
 </dict>
 </plist>

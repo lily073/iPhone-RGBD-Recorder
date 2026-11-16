@@ -12,6 +12,7 @@
 		A021 /* CaptureStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A020 /* CaptureStore.swift */; };
 		A023 /* DepthEncoding.swift in Sources */ = {isa = PBXBuildFile; fileRef = A022 /* DepthEncoding.swift */; };
 		A025 /* RGBDRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A024 /* RGBDRecorder.swift */; };
+		A027 /* LiveDepthPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A026 /* LiveDepthPreview.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -21,6 +22,7 @@
 		A020 /* CaptureStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureStore.swift; sourceTree = "<group>"; };
 		A022 /* DepthEncoding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepthEncoding.swift; sourceTree = "<group>"; };
 		A024 /* RGBDRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RGBDRecorder.swift; sourceTree = "<group>"; };
+		A026 /* LiveDepthPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveDepthPreview.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -42,6 +44,7 @@
 				A020 /* CaptureStore.swift */,
 				A022 /* DepthEncoding.swift */,
 				A024 /* RGBDRecorder.swift */,
+				A026 /* LiveDepthPreview.swift */,
 				A015 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -125,6 +128,7 @@
 				A021 /* CaptureStore.swift in Sources */,
 				A023 /* DepthEncoding.swift in Sources */,
 				A025 /* RGBDRecorder.swift in Sources */,
+				A027 /* LiveDepthPreview.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

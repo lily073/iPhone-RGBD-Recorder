@@ -15,17 +15,91 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     @Published var status = "カメラ準備中"
     @Published var ready = false
     @Published var busy = false
+    @Published var showingDepth = false
+    @Published var depthPreviewImage: CGImage?
+    @Published var depthPreviewMessage = "Depth信号を待っています"
 
     private let queue = DispatchQueue(label: "RGBDRecorder.capture")
     private let session = AVCaptureSession()
-    // A future RGB preview can attach an AVCaptureVideoPreviewLayer to this session.
     var previewSession: AVCaptureSession { session }
     private let output = AVCapturePhotoOutput()
+    private let depthOutput = AVCaptureDepthDataOutput()
+    private let depthQueue = DispatchQueue(label: "RGBDRecorder.depthPreview", qos: .utility)
+    var depthPreviewEnabled = false // Accessed only on depthQueue.
+    var lastDepthPreviewTime: TimeInterval = 0 // Accessed only on depthQueue.
+    private var hasDepthOutput = false
+    private var lastDepthFrameAt: Date?
+    private var previewGeneration = 0
+    private weak var previewLayer: AVCaptureVideoPreviewLayer?
+    private var previewRotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var previewRotationObservation: NSKeyValueObservation?
     private var captureDevice: AVCaptureDevice?
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var selectedDepthFormat: OSType?
     private var context: CaptureContext?
     private let store = CaptureStore()
+
+    func attachPreview(_ layer: AVCaptureVideoPreviewLayer) {
+        previewLayer = layer
+        layer.session = session
+        layer.videoGravity = .resizeAspect
+        queue.async { self.configurePreviewRotation() }
+    }
+
+    private func configurePreviewRotation() {
+        guard let camera = captureDevice else { return }
+        DispatchQueue.main.async { [self] in
+            guard let layer = self.previewLayer else { return }
+            let coordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: layer)
+            self.previewRotationCoordinator = coordinator
+            self.previewRotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) { [weak self, weak layer] coordinator, _ in
+                let angle = coordinator.videoRotationAngleForHorizonLevelPreview
+                DispatchQueue.main.async {
+                    if let connection = layer?.connection, connection.isVideoRotationAngleSupported(angle) {
+                        connection.videoRotationAngle = angle
+                    }
+                }
+                self?.queue.async {
+                    guard let connection = self?.depthOutput.connection(with: .depthData),
+                          connection.isVideoRotationAngleSupported(angle) else { return }
+                    connection.videoRotationAngle = angle
+                }
+            }
+        }
+    }
+
+    func togglePreview() {
+        showingDepth.toggle()
+        previewGeneration += 1
+        let enabled = showingDepth
+        depthQueue.async { self.depthPreviewEnabled = enabled }
+        if enabled {
+            depthPreviewImage = nil
+            lastDepthFrameAt = nil
+            depthPreviewMessage = hasDepthOutput ? "Depth信号を待っています" : "Depthプレビューを取得できません"
+            if hasDepthOutput {
+                checkDepthPreview(generation: previewGeneration)
+            }
+        }
+    }
+
+    func receivedDepthPreviewFrame(_ image: CGImage) {
+        guard showingDepth else { return }
+        depthPreviewImage = image
+        lastDepthFrameAt = Date()
+        depthPreviewMessage = "近: 明るい  ·  遠: 暗い  ·  無効画素: 市松模様"
+    }
+
+    private func checkDepthPreview(generation: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.showingDepth, self.previewGeneration == generation else { return }
+            if self.lastDepthFrameAt.map({ Date().timeIntervalSince($0) > 3 }) ?? true {
+                self.depthPreviewImage = nil
+                self.depthPreviewMessage = "Depthプレビューを取得できません"
+            }
+            self.checkDepthPreview(generation: generation)
+        }
+    }
 
     func start() {
         AVCaptureDevice.requestAccess(for: .video) { granted in
@@ -79,12 +153,22 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
             output.maxPhotoDimensions = CMVideoDimensions(width: 4032, height: 3024)
             guard output.isDepthDataDeliverySupported else { throw RecorderError.message("Depth配信が利用できません") }
             output.isDepthDataDeliveryEnabled = true
+            var configuredDepthOutput = false
+            if session.canAddOutput(depthOutput) {
+                depthOutput.isFilteringEnabled = false
+                depthOutput.alwaysDiscardsLateDepthData = true
+                depthOutput.setDelegate(self, callbackQueue: depthQueue)
+                session.addOutput(depthOutput)
+                configuredDepthOutput = true
+            }
             session.commitConfiguration(); configurationOpen = false
+            DispatchQueue.main.async { self.hasDepthOutput = configuredDepthOutput }
             rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: nil)
+            configurePreviewRotation()
             session.startRunning()
             // The successful device probe waited for the photo/depth pipeline to settle.
             queue.asyncAfter(deadline: .now() + 2) {
-                DispatchQueue.main.async { self.ready = true; self.status = "撮影できます" }
+                DispatchQueue.main.async { self.ready = true; self.status = "" }
             }
         } catch {
             if configurationOpen { session.commitConfiguration() }
@@ -123,20 +207,6 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
         }
     }
 
-    func exportExistingCaptures() {
-        guard ready, !busy else { return }
-        busy = true
-        status = "転送用ZIPを作成中"
-        queue.async {
-            do {
-                let (created, failed) = try self.store.exportExistingCaptures()
-                self.finish("転送用ZIP: 新規\(created)件、失敗\(failed)件\nFiles › RGBDRecorder › Exports")
-            } catch {
-                self.finish("転送用ZIPの作成失敗: \(error.localizedDescription)")
-            }
-        }
-    }
-
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         queue.async {
             guard self.context != nil else { return }
@@ -158,9 +228,9 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
                       photo.resolvedSettings.uniqueID == context.requestID else {
                     throw RecorderError.message("撮影要求IDが一致しません")
                 }
-                let dimensions = try self.store.save(photo: photo, context: context, selectedDepthFormat: self.selectedDepthFormat)
-                let zipStatus = dimensions.4.map { "\n転送用ZIPの作成失敗: \($0)" } ?? "\n転送用ZIP: Exports/\(context.folderName).zip"
-                self.finish("保存完了: \(context.folderName)\nRGB \(dimensions.0)×\(dimensions.1)、Depth \(dimensions.2)×\(dimensions.3)\(zipStatus)")
+                let result = try self.store.save(photo: photo, context: context, selectedDepthFormat: self.selectedDepthFormat)
+                let zipError = result.4.map { "\nZIP作成失敗: \($0)" } ?? ""
+                self.finish("保存完了: \(context.folderName)\(zipError)")
             } catch {
                 self.finish("保存失敗: \(error.localizedDescription)")
             }
