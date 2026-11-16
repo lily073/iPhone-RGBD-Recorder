@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import ImageIO
 import UIKit
+import CoreImage
 
 // Owns capture folders and transfer archives; called only from the recorder queue.
 final class CaptureStore {
@@ -103,6 +104,95 @@ final class CaptureStore {
             suffix += 1
         }
         return candidate
+    }
+
+    func appendHighResolution(photo: AVCapturePhoto, captureID: String, folderName: String,
+                              requestedAt: Date) throws -> String? {
+        guard let jpeg = photo.fileDataRepresentation() else {
+            throw RecorderError.message("48MP JPEGを取得できません")
+        }
+        return try appendHighResolutionJPEG(jpeg, captureID: captureID, folderName: folderName,
+                                            requestedAt: requestedAt, sourceMethod: "processed_jpeg",
+                                            orientationOverride: nil)
+    }
+
+    func appendHighResolution(rawPhoto: AVCapturePhoto, captureID: String, folderName: String,
+                              requestedAt: Date) throws -> String? {
+        guard let dng = rawPhoto.fileDataRepresentation(),
+              let source = CGImageSourceCreateWithData(dng as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let orientation = properties[kCGImagePropertyOrientation as String] as? Int,
+              (1...8).contains(orientation),
+              let rawFilter = CIRAWFilter(imageData: dng, identifierHint: AVFileType.dng.rawValue),
+              let rawImage = rawFilter.outputImage else {
+            throw RecorderError.message("ProRAW画像をRGBに変換できません")
+        }
+        // CIRAWFilter already applies the DNG orientation to its output image.
+        let oriented = rawImage
+        let expectsPortrait = (5...8).contains(orientation)
+        guard (oriented.extent.height > oriented.extent.width) == expectsPortrait,
+              oriented.extent.width * oriented.extent.height >= 45_000_000,
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let jpeg = CIContext(options: [.cacheIntermediates: false])
+                .jpegRepresentation(of: oriented, colorSpace: colorSpace, options: [:]) else {
+            throw RecorderError.message("ProRAWから48MP JPEGを生成できません")
+        }
+        return try appendHighResolutionJPEG(jpeg, captureID: captureID, folderName: folderName,
+                                            requestedAt: requestedAt, sourceMethod: "proraw_derived_jpeg",
+                                            orientationOverride: 1)
+    }
+
+    private func appendHighResolutionJPEG(_ jpeg: Data, captureID: String, folderName: String,
+                                          requestedAt: Date, sourceMethod: String,
+                                          orientationOverride: Int?) throws -> String? {
+        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
+              let orientation = orientationOverride ?? properties[kCGImagePropertyOrientation as String] as? Int,
+              (1...8).contains(orientation) else {
+            throw RecorderError.message("48MP JPEGまたはExif向きを読み取れません")
+        }
+        guard width * height >= 45_000_000 else {
+            throw RecorderError.message("追加撮影の実解像度が48MPに達しません（\(width)×\(height)）")
+        }
+        let folder = documents().appendingPathComponent("Captures/\(folderName)", isDirectory: true)
+        let manifestURL = folder.appendingPathComponent("capture.json")
+        let data = try Data(contentsOf: manifestURL)
+        guard var manifest = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              manifest["capture_id"] as? String == captureID,
+              manifest["capture_folder"] as? String == folderName else {
+            throw RecorderError.message("追加先の撮影IDが一致しません")
+        }
+        let imageURL = folder.appendingPathComponent("rgb_48mp.jpg")
+        guard !FileManager.default.fileExists(atPath: imageURL.path) else {
+            throw RecorderError.message("48MP画像は既に保存されています")
+        }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        manifest["rgb_48mp"] = [
+            "file": "rgb_48mp.jpg", "width": width, "height": height,
+            "exif_orientation": orientation,
+            "requested_at_utc": formatter.string(from: requestedAt),
+            "camera_device_type": AVCaptureDevice.DeviceType.builtInWideAngleCamera.rawValue,
+            "coordinate_system": "encoded_jpeg_raster",
+            "source_method": sourceMethod,
+            "depth_alignment": "unverified_separate_capture"
+        ]
+        try jpeg.write(to: imageURL, options: .atomic)
+        var manifestWritten = false
+        defer { if !manifestWritten { try? FileManager.default.removeItem(at: imageURL) } }
+        try writeJSON(manifest, at: manifestURL)
+        manifestWritten = true
+        do {
+            let exports = documents().appendingPathComponent("Exports", isDirectory: true)
+            try CleanZIPWriter.writeCapture(folder: folder,
+                                            to: exports.appendingPathComponent("\(folderName).zip"))
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     private func documents() -> URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }

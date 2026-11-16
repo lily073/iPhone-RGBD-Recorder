@@ -1,5 +1,21 @@
 # 6ファイル形式の実機検証（2026-11-16）
 
+## 48MP追加撮影の初回検証
+
+`48mp-followup-capture`ブランチの初回ビルドで、オフの`2026-11-16_20-03-25.zip`とオンの`2026-11-16_20-04-03.zip`をiPhone 17 Proから取得した。両方とも従来の6ファイル構成で`tools/verify_capture.py`を通過し、RGBは4032×3024、Depthは768×576だった。オンの画面には「追加撮影の実解像度が48MPに達しません（4032×3024）」と表示された。原因は追加撮影のセッションで`.photo`を設定した後に`activeFormat`を直接設定し、セッションが`.inputPriority`へ切り替わったことと判断した。`.photo`を維持する修正後のiOS向けDebugビルドは成功した。
+
+修正後のオン撮影`2026-11-16_20-10-29.zip`も従来の6ファイル構成で検証を通過したが、追加JPEGの実寸は再び4032×3024で保存対象にならなかった。`.photo`を維持する修正だけでは解決しなかったため、上記の原因判断は確定ではない。AVFoundationの`maxPhotoDimensions`は上限の要求であり、照明・シーン・処理条件によって小さい画像が返り得る。撮影条件と設定の切り分けが必要。
+
+明るい条件で撮影した`2026-11-16_20-13-53.zip`でも追加JPEGは4032×3024だった。照明だけでは説明できないため、Appleの高解像度撮影例に合わせて`AVCapturePhotoOutput.setPreparedPhotoSettingsArray`によるリソース準備を完了してから追加撮影するよう変更した。また追加撮影設定を既定のJPEG設定に揃えた。修正後のiOS向けDebugビルドは成功したが、実機撮影は未検証。
+
+事前準備後の`2026-11-16_20-17-03.zip`でもJPEGは4032×3024で、要求値は8064×6048だった。通常のJPEG経路だけでは48MPが得られないため、12MPに下がった場合にApple ProRAWで再撮影してCore ImageでRGB JPEGに変換する経路を追加した。この変更のiOS向けDebugビルドは成功したが、実機撮影は未検証。
+
+ProRAWフォールバックによる`2026-11-16_20-23-26.zip`は7ファイル構成で`tools/verify_capture.py`を通過し、`rgb_48mp.jpg`は8064×6048、`source_method`は`proraw_derived_jpeg`だった。従来の12MP RGB＋Depthも正常だった。ただし縦撮影なのに48MP JPEGが横向きで、`rgb.jpg`のExif向き6に対して追加JPEGは8064×6048の向き1だった。`CIRAWFilter.outputImage`で既に向きが反映されているところへExif回転を重ねた二重回転と判断し、余分な回転を削除した。修正後のiOS向けDebugビルドは成功した。
+
+二重回転修正後、iPhone 17 Proで縦・横を1件ずつ撮影した。`2026-11-16_20-27-18.zip`（縦）の`rgb_48mp.jpg`は6048×8064、`2026-11-16_20-27-28.zip`（横）は8064×6048だった。両方とも7ファイル構成、ZIP CRC、JPEGの寸法と向き、Float16 Depth、Depth PNG全画素、較正、重力方向が`tools/verify_capture.py`を通過した。48MP JPEGを画像として開いて見た向きも縦・横とも正常だった。両方の`rgb_48mp.source_method`は`proraw_derived_jpeg`である。48MP写真とDepthの画素単位の位置合わせは別撮影のため未検証である。
+
+上記のオン撮影の後で48MPオプションをオフにし、縦`2026-11-16_20-30-20.zip`と横`2026-11-16_20-30-25.zip`を撮影した。どちらも従来の6ファイル構成で`tools/verify_capture.py`を通過した。RGBは4032×3024、Depthは768×576、Depth PNGは縦576×768・横768×576だった。48MP撮影後にLiDAR撮影へ戻る経路に回帰は見つからなかった。
+
 iPhone 17 ProのRGBDProbeが作成したZIPを、Macへ取り出して`tools/verify_capture.py`で検査した。撮影操作はユーザーが行った。表の時刻はiPhoneのローカル時刻によるZIP名である。
 
 | ZIP | JPEG符号化寸法 | Exif向き | 未回転Depth | Depth PNG | 有効画素 |

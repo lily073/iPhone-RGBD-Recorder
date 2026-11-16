@@ -4,6 +4,8 @@
 
 1回の撮影で `Documents/Captures/<撮影日時>/` に次の6ファイルを保存し、同名の転送用ZIPを `Documents/Exports/` に作る。フォルダ名は端末の現地時刻による `yyyy-MM-dd_HH-mm-ss` で、同じ秒に重複すると `_2` などを付ける。
 
+48MP追加撮影オプションを選んで成功した場合は7ファイル目の`rgb_48mp.jpg`を同じフォルダ・ZIPに追加する。まず従来の6ファイルとZIPを保存してから追加撮影するため、追加撮影の失敗は既存セットを失わせない。
+
 | ファイル | 内容 | 座標系 |
 | --- | --- | --- |
 | `rgb.jpg` | 写真出力の元JPEGバイト列（4032×3024） | 未回転の符号化ラスター＋Exif向き |
@@ -12,6 +14,7 @@
 | `depth.png` | 16-bitグレースケールの距離（mm、`0`は無効） | Exif向きに回転済み（`png_oriented`） |
 | `depth_calibration.json` | カメラ較正（K、歪みLUT） | `native` と `png_oriented` の2節 |
 | `capture.json` | 撮影条件、寸法、形式、重力方向 | — |
+| `rgb_48mp.jpg`（オプション） | 後追いの広角カメラJPEG（実画素数45MP以上）。通常のJPEGが12MPに下がる場合はApple ProRAWをCore ImageでRGB JPEGに変換 | JPEG方式は未回転ラスター＋Exif向き。ProRAW変換方式は回転済みラスター（向き1） |
 
 `.bin` は各行の余白を除いた行優先・リトルエンディアンのFloat16配列で、バイト数は `width * height * 2`。カメラには `hdep` を要求するが、実機の静止画コールバックには `hdis` が届く。受信値をそのまま `depth_hdis.bin` に保存し、`AVDepthData.converting(toDepthDataType:)` で得たメートル値を `depth_hdep.bin` に保存する。`hdis` 以外が届いた場合や変換できない場合は保存失敗とする。`depth.png` は `hdep` をExif回転して整数mmに丸めたもので、元の値を可逆には保持しない。
 
@@ -45,6 +48,9 @@
 | `depth` | PNGの情報と撮影時の形式。`selected_fourcc`（要求した形式）、`active_fourcc_at_capture`（撮影時の設定）、`source_fourcc`（実際に届いた形式）、`converted_fourcc`、`unit`、`invalid_value`、`source_invalid_count`、`out_of_range_count`、`accuracy`、`filtered`、`applied_exif_orientation`、`calibration_section`（`png_oriented`） |
 | `depth_calibration_file`、`rgb_depth_alignment` | 較正ファイル名、位置合わせ精度の検証状態 |
 | `gravity` | シャッター時の重力方向（下記） |
+| `rgb_48mp`（オプション） | `file`、実寸法、Exif向き、撮影要求時刻、広角カメラ種別、`source_method`（`processed_jpeg`または`proraw_derived_jpeg`）、`depth_alignment: "unverified_separate_capture"`。Depth較正はこの写真には適用しない |
+
+48MP画像は12MP＋Depthセットの保存後に別撮影する。`rgb_48mp.requested_at_utc`は追加撮影の**要求時刻**であり、正確な露光時刻ではない。端末や被写体の動きにより、12MP画像・Depthと視点や構図が変わり得る。
 
 ### `gravity`
 

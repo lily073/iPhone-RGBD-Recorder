@@ -20,6 +20,7 @@ private final class PreviewView: UIView {
 
 @main struct RGBDRecorderApp: App {
     @StateObject private var camera = RGBDRecorder()
+    @State private var includeHighResolution = false
     var body: some Scene {
         WindowGroup {
             GeometryReader { screen in
@@ -70,7 +71,13 @@ private final class PreviewView: UIView {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
                     }
-                    Button { camera.capture() } label: {
+                    Toggle("48MP高解像度RGB追加撮影", isOn: $includeHighResolution)
+                        .font(.footnote)
+                        .tint(.yellow)
+                        .disabled(!camera.highResolutionAvailable || camera.busy)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 5)
+                    Button { camera.capture(includeHighResolution: includeHighResolution) } label: {
                         Circle()
                             .fill(.white)
                             .frame(width: 64, height: 64)

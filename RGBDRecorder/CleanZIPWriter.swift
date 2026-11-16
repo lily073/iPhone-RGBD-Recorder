@@ -15,7 +15,10 @@ enum CleanZIPWriter {
               metadata["capture_folder"] as? String == folderName else {
             throw ZIPError.invalidCaptureID
         }
-        let names = captureFileNames
+        let names = metadata["rgb_48mp"] == nil ? captureFileNames : captureFileNames + ["rgb_48mp.jpg"]
+        guard Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)) == Set(names) else {
+            throw ZIPError.invalidFileSet
+        }
         var archive = Data()
         var centralDirectory = Data()
 
@@ -96,10 +99,11 @@ enum CleanZIPWriter {
 }
 
 private enum ZIPError: LocalizedError {
-    case invalidCaptureID, tooLarge
+    case invalidCaptureID, invalidFileSet, tooLarge
     var errorDescription: String? {
         switch self {
         case .invalidCaptureID: return "撮影IDとフォルダ名が一致しません"
+        case .invalidFileSet: return "撮影ファイルの構成が一致しません"
         case .tooLarge: return "ZIPの最大サイズを超えました"
         }
     }

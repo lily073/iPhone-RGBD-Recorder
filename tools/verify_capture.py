@@ -110,7 +110,7 @@ def check_gravity(manifest):
           f"sample offset {gravity['sample_offset_seconds'] * 1000:.1f} ms")
 
 
-def jpeg_info(data):
+def jpeg_info(data, allow_missing_orientation=False):
     offset, dimensions, orientation = 2, None, None
     while offset < len(data) - 1:
         assert data[offset] == 0xff, "Invalid JPEG marker"
@@ -142,13 +142,17 @@ def jpeg_info(data):
                     assert value_type == 3 and value_count == 1
                     orientation = struct.unpack_from(endian + "H", tiff, entry + 8)[0]
         offset += length
-    assert dimensions and orientation in range(1, 9), "JPEG dimensions or Exif orientation missing"
+    assert dimensions and (orientation in range(1, 9) or
+                           (allow_missing_orientation and orientation is None)), "JPEG dimensions or Exif orientation missing"
+    if orientation is None:
+        orientation = 1
     return dimensions, orientation
 
 
 def verify(read, names, folder_name):
     manifest = json.loads(read("capture.json"))
-    assert set(names) == FILES, f"Unexpected files: {sorted(set(names) ^ FILES)}"
+    expected_files = FILES | ({"rgb_48mp.jpg"} if "rgb_48mp" in manifest else set())
+    assert set(names) == expected_files, f"Unexpected files: {sorted(set(names) ^ expected_files)}"
     assert manifest["capture_folder"] == folder_name
     capture_id = manifest["capture_id"]
 
@@ -158,6 +162,18 @@ def verify(read, names, folder_name):
     orientation = manifest["rgb"]["exif_orientation"]
     assert orientation in range(1, 9)
     assert jpeg_info(rgb) == ((manifest["rgb"]["width"], manifest["rgb"]["height"]), orientation)
+    if "rgb_48mp" in manifest:
+        high = manifest["rgb_48mp"]
+        assert high["file"] == "rgb_48mp.jpg"
+        assert high["width"] * high["height"] >= 45_000_000
+        assert high["depth_alignment"] == "unverified_separate_capture"
+        assert high["source_method"] in ("processed_jpeg", "proraw_derived_jpeg")
+        assert high["requested_at_utc"] > manifest["captured_at_utc"]
+        high_jpeg = read("rgb_48mp.jpg")
+        assert high_jpeg.startswith(b"\xff\xd8") and high_jpeg.endswith(b"\xff\xd9")
+        assert jpeg_info(high_jpeg, allow_missing_orientation=high["source_method"] == "proraw_derived_jpeg") == (
+            (high["width"], high["height"]), high["exif_orientation"])
+        print(f"Follow-up RGB: {high['width']}x{high['height']}")
     assert manifest["depth"]["applied_exif_orientation"] == orientation
     assert manifest["depth_calibration_file"] == "depth_calibration.json"
 
