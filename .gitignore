@@ -7,6 +7,8 @@ DerivedData/
 # Captures copied from the iPhone for local inspection
 Captures/
 Exports/
+Calibration/
+CalibrationExports/
 
 # Keep documentation images out of Git unless reviewed and force-added
 /docs/**/*.png

@@ -4,6 +4,7 @@
 import argparse
 import json
 import math
+import re
 import struct
 import zipfile
 import zlib
@@ -178,6 +179,8 @@ def verify(read, names, folder_name):
     orientation = manifest["rgb"]["exif_orientation"]
     assert orientation in range(1, 9)
     assert jpeg_info(rgb) == ((manifest["rgb"]["width"], manifest["rgb"]["height"]), orientation)
+    if "lens_correction" in manifest["rgb"]:
+        assert manifest["rgb"]["lens_correction"] == "system_processed"
     if "rgb_48mp" in manifest:
         high = manifest["rgb_48mp"]
         assert high["file"] == "rgb_48mp.jpg"
@@ -268,6 +271,15 @@ def verify(read, names, folder_name):
 def verify_calibration(read, names, folder_name):
     images = sorted(name for name in names if name.startswith("rgb_") and name.endswith(".jpg"))
     assert images, "No calibration images"
+    if folder_name.startswith("calibration_"):
+        match = re.fullmatch(
+            r"calibration_(12|48)mp_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_[2-9]\d*)?",
+            folder_name,
+        )
+        assert match, "Invalid calibration folder name"
+        resolution = int(match.group(1))
+        expected_images = [f"rgb_{resolution}mp_{index:04d}.jpg" for index in range(1, len(images) + 1)]
+        assert images == expected_images, "Calibration image resolution or sequence does not match folder"
     assert set(names) == {
         name for image in images for name in (image, image[:-4] + ".json")
     }, "Unexpected or missing calibration files"
@@ -287,7 +299,8 @@ def verify_calibration(read, names, folder_name):
             resolutions.add(12)
             assert metadata["camera_device_type"] == "AVCaptureDeviceTypeBuiltInLiDARDepthCamera"
             assert metadata["source_method"] == "processed_jpeg"
-            assert metadata["lens_correction"] == "disabled"
+            # Older 12MP calibration sets recorded "disabled" for processed JPEG.
+            assert metadata["lens_correction"] in ("system_processed", "disabled")
             assert metadata["width"] * metadata["height"] == 4032 * 3024
             assert jpeg_info(read(image)) == (
                 (metadata["width"], metadata["height"]), metadata["exif_orientation"])
@@ -305,12 +318,14 @@ def main():
     parser.add_argument("capture", type=Path, help="Capture folder or exported ZIP")
     path = parser.parse_args().capture
     if path.is_dir():
+        # Finder may add this to a copied folder; it is not part of the capture.
+        names = [item.name for item in path.iterdir() if item.name != ".DS_Store"]
         if (path / "capture.json").exists():
             verify(lambda name: (path / name).read_bytes(),
-                   [item.name for item in path.iterdir() if item.is_file()], path.name)
+                   [name for name in names if (path / name).is_file()], path.name)
         else:
             verify_calibration(lambda name: (path / name).read_bytes(),
-                               [item.name for item in path.iterdir()], path.name)
+                               names, path.name)
     else:
         with zipfile.ZipFile(path) as archive:
             assert archive.testzip() is None, "ZIP checksum mismatch"

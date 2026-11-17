@@ -39,7 +39,8 @@ final class CaptureStore {
             "device_model": deviceModelIdentifier(), "ios_version": UIDevice.current.systemVersion,
             "camera_device_type": AVCaptureDevice.DeviceType.builtInLiDARDepthCamera.rawValue,
             "rgb": ["file": "rgb.jpg", "width": rgbWidth, "height": rgbHeight,
-                    "exif_orientation": orientation, "coordinate_system": "encoded_jpeg_raster"],
+                    "exif_orientation": orientation, "coordinate_system": "encoded_jpeg_raster",
+                    "lens_correction": "system_processed"],
             "depth_hdis": ["file": "depth_hdis.bin", "width": processed.nativeWidth, "height": processed.nativeHeight,
                            "fourcc": "hdis", "unit": "inverse_meters", "sample_type": "float16",
                            "byte_order": "little_endian", "row_layout": "packed_no_padding",
@@ -86,7 +87,8 @@ final class CaptureStore {
         var candidate = base
         var suffix = 2
         while FileManager.default.fileExists(atPath: captures.appendingPathComponent(candidate).path) ||
-                FileManager.default.fileExists(atPath: exports.appendingPathComponent("\(candidate).zip").path) {
+                FileManager.default.fileExists(atPath: exports.appendingPathComponent("\(candidate).zip").path) ||
+                FileManager.default.fileExists(atPath: followupMarker(candidate).path) {
             candidate = "\(base)_\(suffix)"
             suffix += 1
         }
@@ -96,30 +98,30 @@ final class CaptureStore {
     func appendHighResolution(photo: AVCapturePhoto, captureID: String, folderName: String,
                               requestedAt: Date, capturedHostTime: TimeInterval?,
                               gravity: [String: Any], zoomFactor: Double?,
-                              lensPosition: Float?) throws -> String? {
+                              lensPosition: Float?) throws {
         guard let jpeg = photo.fileDataRepresentation() else {
             throw RecorderError.message("48MP JPEGを取得できません")
         }
-        return try appendHighResolutionJPEG(jpeg, captureID: captureID, folderName: folderName,
-                                            requestedAt: requestedAt, capturedHostTime: capturedHostTime,
-                                            gravity: gravity, sourceMethod: "processed_jpeg",
-                                            orientationOverride: nil, lensCorrection: "system_processed",
-                                            zoomFactor: zoomFactor, lensPosition: lensPosition)
+        try appendHighResolutionJPEG(jpeg, captureID: captureID, folderName: folderName,
+                                     requestedAt: requestedAt, capturedHostTime: capturedHostTime,
+                                     gravity: gravity, sourceMethod: "processed_jpeg",
+                                     orientationOverride: nil, lensCorrection: "system_processed",
+                                     zoomFactor: zoomFactor, lensPosition: lensPosition)
     }
 
     func appendHighResolution(rawPhoto: AVCapturePhoto, captureID: String, folderName: String,
                               requestedAt: Date, capturedHostTime: TimeInterval?,
                               gravity: [String: Any], zoomFactor: Double?,
-                              lensPosition: Float?) throws -> String? {
+                              lensPosition: Float?) throws {
         let image = try highResolutionImage(rawPhoto: rawPhoto)
-        return try appendHighResolutionJPEG(image.jpeg, captureID: captureID, folderName: folderName,
-                                            requestedAt: requestedAt, capturedHostTime: capturedHostTime,
-                                            gravity: gravity, sourceMethod: "proraw_derived_jpeg",
-                                            orientationOverride: 1, lensCorrection: "disabled",
-                                            zoomFactor: zoomFactor, lensPosition: lensPosition)
+        try appendHighResolutionJPEG(image, captureID: captureID, folderName: folderName,
+                                     requestedAt: requestedAt, capturedHostTime: capturedHostTime,
+                                     gravity: gravity, sourceMethod: "proraw_derived_jpeg",
+                                     orientationOverride: 1, lensCorrection: "disabled",
+                                     zoomFactor: zoomFactor, lensPosition: lensPosition)
     }
 
-    private func highResolutionImage(rawPhoto: AVCapturePhoto) throws -> (jpeg: Data, orientation: Int) {
+    private func highResolutionImage(rawPhoto: AVCapturePhoto) throws -> Data {
         guard let dng = rawPhoto.fileDataRepresentation(),
               let source = CGImageSourceCreateWithData(dng as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
@@ -136,20 +138,20 @@ final class CaptureStore {
         let oriented = rawImage
         let expectsPortrait = (5...8).contains(orientation)
         guard (oriented.extent.height > oriented.extent.width) == expectsPortrait,
-              oriented.extent.width * oriented.extent.height >= 45_000_000,
+              oriented.extent.width * oriented.extent.height >= CGFloat(CaptureResolution.minimum48MPPixels),
               let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let jpeg = CIContext(options: [.cacheIntermediates: false])
                 .jpegRepresentation(of: oriented, colorSpace: colorSpace, options: [:]) else {
             throw RecorderError.message("ProRAWから48MP JPEGを生成できません")
         }
-        return (jpeg, 1)
+        return jpeg
     }
 
     private func appendHighResolutionJPEG(_ jpeg: Data, captureID: String, folderName: String,
                                           requestedAt: Date, capturedHostTime: TimeInterval?,
                                           gravity: [String: Any], sourceMethod: String,
                                           orientationOverride: Int?, lensCorrection: String,
-                                          zoomFactor: Double?, lensPosition: Float?) throws -> String? {
+                                          zoomFactor: Double?, lensPosition: Float?) throws {
         guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
               let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
@@ -158,7 +160,7 @@ final class CaptureStore {
               (1...8).contains(orientation) else {
             throw RecorderError.message("48MP JPEGまたはExif向きを読み取れません")
         }
-        guard width * height >= 45_000_000 else {
+        guard width * height >= CaptureResolution.minimum48MPPixels else {
             throw RecorderError.message("追加撮影の実解像度が48MPに達しません（\(width)×\(height)）")
         }
         let folder = documents().appendingPathComponent("Captures/\(folderName)", isDirectory: true)
@@ -198,8 +200,48 @@ final class CaptureStore {
         defer { if !manifestWritten { try? FileManager.default.removeItem(at: imageURL) } }
         try writeJSON(manifest, at: manifestURL)
         manifestWritten = true
-        do { try rebuildZIP(folderName: folderName); return nil }
-        catch { return error.localizedDescription }
+    }
+
+    func beginFollowupCapture(folderName: String) throws {
+        let captures = documents().appendingPathComponent("Captures", isDirectory: true)
+        try FileManager.default.createDirectory(at: captures, withIntermediateDirectories: true)
+        try Data().write(to: followupMarker(folderName), options: .atomic)
+    }
+
+    func finishFollowupCapture(folderName: String) throws {
+        try rebuildZIP(folderName: folderName)
+        try FileManager.default.removeItem(at: followupMarker(folderName))
+    }
+
+    func retryZIP(folderName: String) throws {
+        if FileManager.default.fileExists(atPath: followupMarker(folderName).path) {
+            try finishFollowupCapture(folderName: folderName)
+        } else {
+            try rebuildZIP(folderName: folderName)
+        }
+    }
+
+    func discardIncompleteCaptures() throws {
+        let manager = FileManager.default
+        let captures = documents().appendingPathComponent("Captures", isDirectory: true)
+        guard manager.fileExists(atPath: captures.path) else { return }
+        let names = try manager.contentsOfDirectory(atPath: captures.path)
+        for name in names where name.hasPrefix(".pending-followup-capture_") {
+            let folderName = String(name.dropFirst(".pending-followup-".count))
+            let folder = captures.appendingPathComponent(folderName, isDirectory: true)
+            let zip = documents().appendingPathComponent("Exports/\(folderName).zip")
+            for url in [folder, zip, followupMarker(folderName)] where manager.fileExists(atPath: url.path) {
+                try manager.removeItem(at: url)
+            }
+        }
+        for name in names where name.hasPrefix(".pending-") &&
+            UUID(uuidString: String(name.dropFirst(".pending-".count))) != nil {
+            try manager.removeItem(at: captures.appendingPathComponent(name))
+        }
+    }
+
+    private func followupMarker(_ folderName: String) -> URL {
+        documents().appendingPathComponent("Captures/.pending-followup-\(folderName)")
     }
 
     func rebuildZIP(folderName: String) throws {
@@ -207,11 +249,19 @@ final class CaptureStore {
         let exports = documents().appendingPathComponent("Exports", isDirectory: true)
         try FileManager.default.createDirectory(at: exports, withIntermediateDirectories: true)
         let destination = exports.appendingPathComponent("\(folderName).zip")
-        // A failed rebuild must not leave the older six-file archive looking current.
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
-        }
         try CleanZIPWriter.writeCapture(folder: folder, to: destination)
+    }
+
+    func discardIncompleteArchives() throws {
+        let manager = FileManager.default
+        for directoryName in ["Exports", "CalibrationExports"] {
+            let directory = documents().appendingPathComponent(directoryName, isDirectory: true)
+            guard manager.fileExists(atPath: directory.path) else { continue }
+            for name in try manager.contentsOfDirectory(atPath: directory.path)
+                where name.hasPrefix(".pending-zip-") {
+                try manager.removeItem(at: directory.appendingPathComponent(name))
+            }
+        }
     }
 
     func folderNeedingZIP() -> String? {
@@ -223,8 +273,10 @@ final class CaptureStore {
         }
         return folders.filter { !$0.lastPathComponent.hasPrefix(".") &&
             (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true &&
-            !FileManager.default.fileExists(atPath:
-                exports.appendingPathComponent("\($0.lastPathComponent).zip").path)
+            (FileManager.default.fileExists(atPath: followupMarker($0.lastPathComponent).path) ||
+             !FileManager.default.fileExists(atPath:
+                exports.appendingPathComponent("\($0.lastPathComponent).zip").path)) &&
+            (try? CleanZIPWriter.captureFiles(in: $0)) != nil
         }.map(\.lastPathComponent).sorted().last
     }
 
@@ -235,13 +287,64 @@ final class CaptureStore {
         var name = base
         var suffix = 2
         while FileManager.default.fileExists(atPath: calibration.appendingPathComponent(name).path) ||
-                FileManager.default.fileExists(atPath: exports.appendingPathComponent("\(name).zip").path) {
+                FileManager.default.fileExists(atPath: exports.appendingPathComponent("\(name).zip").path) ||
+                FileManager.default.fileExists(atPath: calibrationMarker(name).path) {
             name = "\(base)_\(suffix)"
             suffix += 1
         }
         let folder = calibration.appendingPathComponent(name, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: calibration, withIntermediateDirectories: true)
+        let marker = calibrationMarker(name)
+        try Data().write(to: marker, options: .atomic)
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+        catch { try? FileManager.default.removeItem(at: marker); throw error }
         return name
+    }
+
+    // An unfinished session is disposable. Keep the marker until both the folder and ZIP exist.
+    func discardIncompleteCalibrationSessions() throws {
+        let calibration = documents().appendingPathComponent("Calibration", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: calibration.path) else { return }
+        let names = try FileManager.default.contentsOfDirectory(atPath: calibration.path)
+        for markerName in names where markerName.hasPrefix(".pending-calibration_") {
+            let name = String(markerName.dropFirst(".pending-".count))
+            try discardCalibrationFolder(folderName: name)
+        }
+    }
+
+    func finishCalibrationFolder(folderName: String) throws -> Bool {
+        let folder = documents().appendingPathComponent("Calibration/\(folderName)", isDirectory: true)
+        let images = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".jpg") }
+        if images.isEmpty {
+            try discardCalibrationFolder(folderName: folderName)
+            return false
+        }
+        try rebuildCalibrationZIP(folderName: folderName)
+        try FileManager.default.removeItem(at: calibrationMarker(folderName))
+        return true
+    }
+
+    func retryCalibrationZIP(folderName: String) throws -> Bool {
+        if FileManager.default.fileExists(atPath: calibrationMarker(folderName).path) {
+            return try finishCalibrationFolder(folderName: folderName)
+        } else {
+            try rebuildCalibrationZIP(folderName: folderName)
+            return true
+        }
+    }
+
+    private func discardCalibrationFolder(folderName: String) throws {
+        let manager = FileManager.default
+        let calibration = documents().appendingPathComponent("Calibration", isDirectory: true)
+        let folder = calibration.appendingPathComponent(folderName, isDirectory: true)
+        let zip = documents().appendingPathComponent("CalibrationExports/\(folderName).zip")
+        for url in [folder, zip, calibrationMarker(folderName)] where manager.fileExists(atPath: url.path) {
+            try manager.removeItem(at: url)
+        }
+    }
+
+    private func calibrationMarker(_ folderName: String) -> URL {
+        documents().appendingPathComponent("Calibration/.pending-\(folderName)")
     }
 
     func rebuildCalibrationZIP(folderName: String) throws {
@@ -249,9 +352,6 @@ final class CaptureStore {
         let exports = documents().appendingPathComponent("CalibrationExports", isDirectory: true)
         try FileManager.default.createDirectory(at: exports, withIntermediateDirectories: true)
         let destination = exports.appendingPathComponent("\(folderName).zip")
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
-        }
         try CleanZIPWriter.writeCalibration(folder: folder, to: destination)
     }
 
@@ -262,19 +362,24 @@ final class CaptureStore {
                                                                           includingPropertiesForKeys: [.isDirectoryKey]) else {
             return nil
         }
-        return folders.filter { $0.lastPathComponent.hasPrefix("calibration_") &&
+        return folders.filter {
+            let name = $0.lastPathComponent
+            let legacyName = name.range(
+                of: #"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_[0-9A-Fa-f]{8})?$"#,
+                options: .regularExpression
+            ) != nil
+            return (name.hasPrefix("calibration_") || legacyName) &&
             (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true &&
-            ((try? FileManager.default.contentsOfDirectory(atPath: $0.path))?.contains(where: {
-                $0.hasSuffix(".jpg")
-            }) == true) &&
+            !FileManager.default.fileExists(atPath: calibrationMarker($0.lastPathComponent).path) &&
             !FileManager.default.fileExists(atPath:
-                exports.appendingPathComponent("\($0.lastPathComponent).zip").path)
+                exports.appendingPathComponent("\($0.lastPathComponent).zip").path) &&
+            (try? CleanZIPWriter.calibrationFiles(in: $0)) != nil
         }.map(\.lastPathComponent).sorted().last
     }
 
     func saveCalibration12Photo(_ photo: AVCapturePhoto, folderName: String,
                                 index: Int, requestedAt: Date,
-                                capturedHostTime: TimeInterval?) throws -> String? {
+                                capturedHostTime: TimeInterval?) throws {
         guard let jpeg = photo.fileDataRepresentation(),
               let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
@@ -285,38 +390,29 @@ final class CaptureStore {
               (1...8).contains(orientation) else {
             throw RecorderError.message("較正用写真が12MPでないか、向きが不明です")
         }
-        let folder = documents().appendingPathComponent("Calibration/\(folderName)", isDirectory: true)
-        let stem = String(format: "rgb_12mp_%04d", index)
-        let imageURL = folder.appendingPathComponent("\(stem).jpg")
-        let metadataURL = folder.appendingPathComponent("\(stem).json")
         var metadata: [String: Any] = [
-            "file": imageURL.lastPathComponent,
+            "file": String(format: "rgb_12mp_%04d.jpg", index),
             "width": width, "height": height,
             "exif_orientation": orientation,
             "requested_at_utc": utcString(requestedAt),
             "source_method": "processed_jpeg",
-            "lens_correction": "disabled",
+            "lens_correction": "system_processed",
             "camera_device_type": AVCaptureDevice.DeviceType.builtInLiDARDepthCamera.rawValue,
             "device_model": deviceModelIdentifier(), "ios_version": UIDevice.current.systemVersion,
             "coordinate_system": "encoded_jpeg_raster"
         ]
         if let capturedHostTime { metadata["captured_host_time_seconds"] = capturedHostTime }
-        try jpeg.write(to: imageURL, options: .atomic)
-        do { try writeJSON(metadata, at: metadataURL) }
-        catch { try? FileManager.default.removeItem(at: imageURL); throw error }
-        do { try rebuildCalibrationZIP(folderName: folderName); return nil }
-        catch { return error.localizedDescription }
+        try writeCalibrationPair(jpeg, metadata: metadata, folderName: folderName)
     }
 
     func saveCalibrationPhoto(_ photo: AVCapturePhoto, proRAW: Bool, folderName: String,
                               index: Int, requestedAt: Date, capturedHostTime: TimeInterval?,
-                              zoomFactor: Double?, lensPosition: Float?) throws -> String? {
+                              zoomFactor: Double?, lensPosition: Float?) throws {
         let jpeg: Data
         let orientationOverride: Int?
         if proRAW {
-            let image = try highResolutionImage(rawPhoto: photo)
-            jpeg = image.jpeg
-            orientationOverride = image.orientation
+            jpeg = try highResolutionImage(rawPhoto: photo)
+            orientationOverride = 1
         } else {
             guard let data = photo.fileDataRepresentation() else {
                 throw RecorderError.message("較正用JPEGを取得できません")
@@ -328,17 +424,13 @@ final class CaptureStore {
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
               let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
               let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
-              width * height >= 45_000_000,
+              width * height >= CaptureResolution.minimum48MPPixels,
               let orientation = orientationOverride ?? properties[kCGImagePropertyOrientation as String] as? Int,
               (1...8).contains(orientation) else {
             throw RecorderError.message("較正用写真が48MPに達しないか、向きが不明です")
         }
-        let folder = documents().appendingPathComponent("Calibration/\(folderName)", isDirectory: true)
-        let stem = String(format: "rgb_48mp_%04d", index)
-        let imageURL = folder.appendingPathComponent("\(stem).jpg")
-        let metadataURL = folder.appendingPathComponent("\(stem).json")
         var metadata: [String: Any] = [
-            "file": imageURL.lastPathComponent,
+            "file": String(format: "rgb_48mp_%04d.jpg", index),
             "width": width, "height": height,
             "exif_orientation": orientation,
             "requested_at_utc": utcString(requestedAt),
@@ -351,11 +443,19 @@ final class CaptureStore {
         if let capturedHostTime { metadata["captured_host_time_seconds"] = capturedHostTime }
         if let zoomFactor { metadata["zoom_factor_at_request"] = zoomFactor }
         if let lensPosition { metadata["lens_position_at_request"] = Double(lensPosition) }
+        try writeCalibrationPair(jpeg, metadata: metadata, folderName: folderName)
+    }
+
+    private func writeCalibrationPair(_ jpeg: Data, metadata: [String: Any], folderName: String) throws {
+        let folder = documents().appendingPathComponent("Calibration/\(folderName)", isDirectory: true)
+        guard let imageName = metadata["file"] as? String else {
+            throw RecorderError.message("較正用写真のファイル名がありません")
+        }
+        let imageURL = folder.appendingPathComponent(imageName)
+        let metadataURL = imageURL.deletingPathExtension().appendingPathExtension("json")
         try jpeg.write(to: imageURL, options: .atomic)
         do { try writeJSON(metadata, at: metadataURL) }
         catch { try? FileManager.default.removeItem(at: imageURL); throw error }
-        do { try rebuildCalibrationZIP(folderName: folderName); return nil }
-        catch { return error.localizedDescription }
     }
 
     private func documents() -> URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }

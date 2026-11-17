@@ -73,6 +73,12 @@ private final class PreviewView: UIView {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
                     }
+                    if camera.calibrationMode {
+                        Text("通常撮影に戻る前にアプリが終了すると、この較正写真は破棄されます")
+                            .font(.caption)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 8)
+                    }
                     Toggle("48MP高解像度RGB追加撮影", isOn: $includeHighResolution)
                         .font(.footnote)
                         .tint(.yellow)
@@ -87,7 +93,7 @@ private final class PreviewView: UIView {
                     if camera.calibrationZIPRetryFolder != nil {
                         Button("較正用ZIPを再作成") { camera.retryCalibrationZIP() }
                             .font(.footnote)
-                            .disabled(camera.busy)
+                            .disabled(camera.busy || camera.calibrationMode)
                     }
                     ZStack {
                         Button {
@@ -112,9 +118,9 @@ private final class PreviewView: UIView {
                                 if camera.calibrationMode {
                                     Button("通常撮影に戻る") { camera.stopCalibration() }
                                 } else {
-                                    Button("12MP較正モード") { camera.startCalibration12() }
+                                    Button("12MP較正モード") { camera.startCalibration(resolution: 12) }
                                     if camera.highResolutionAvailable {
-                                        Button("48MP較正モード") { camera.startCalibration() }
+                                        Button("48MP較正モード") { camera.startCalibration(resolution: 48) }
                                     }
                                 }
                             } label: {

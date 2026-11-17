@@ -1,7 +1,7 @@
 import CoreMotion
 import Foundation
 
-/// Keeps the last few seconds of IMU gravity samples so a photo can be paired with
+/// Keeps the last 30 seconds of IMU gravity samples so a photo can be paired with
 /// the sample closest to its exposure time. Gravity is auxiliary: a missing sample
 /// is recorded as unavailable and never fails a capture.
 final class MotionRecorder {
