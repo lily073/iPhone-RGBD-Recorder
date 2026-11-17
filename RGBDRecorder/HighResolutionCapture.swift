@@ -271,10 +271,7 @@ extension RGBDRecorder {
     }
 
     private func highResolutionGravity(atHostTime time: TimeInterval?) -> [String: Any] {
-        var record = motion.gravityRecord(atHostTime: time)
-        record["camera_frame_definition"] =
-            "Back wide camera native unrotated axes; not the oriented rgb_48mp.jpg pixel axes"
-        return record
+        motion.gravityRecord(atHostTime: time)
     }
 
 }

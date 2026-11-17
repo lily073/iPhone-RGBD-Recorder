@@ -4,8 +4,8 @@ import CoreImage
 import ImageIO
 
 /// Develops an Apple ProRAW photo into an sRGB JPEG of at least 45MP with lens correction disabled.
-/// The output raster is already oriented, so its Exif orientation is 1.
-func proRAWToJPEG(_ rawPhoto: AVCapturePhoto) throws -> Data {
+/// The output raster is already oriented; the JPEG may have no Exif orientation tag.
+func proRAWToJPEG(_ rawPhoto: AVCapturePhoto) throws -> (jpeg: Data, appliedExifOrientation: Int) {
     guard let dng = rawPhoto.fileDataRepresentation(),
           let source = CGImageSourceCreateWithData(dng as CFData, nil),
           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
@@ -27,5 +27,5 @@ func proRAWToJPEG(_ rawPhoto: AVCapturePhoto) throws -> Data {
             .jpegRepresentation(of: rawImage, colorSpace: colorSpace, options: [:]) else {
         throw RecorderError.message("ProRAWから48MP JPEGを生成できません")
     }
-    return jpeg
+    return (jpeg, orientation)
 }

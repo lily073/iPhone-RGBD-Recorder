@@ -77,6 +77,39 @@ def oriented_xy(x, y, width, height, orientation):
     }[orientation]
 
 
+# Processed JPEGs keep the sensor-native raster. Early v2 captures on 2026-11-17 recorded
+# null before device checks confirmed this; later captures record 1.
+PROCESSED_APPLIED_ORIENTATIONS = (None, 1)
+GRAVITY_ALIGNMENT_STATUSES = ("unverified", "verified_exif_1_3_6")
+
+
+def check_oriented_calibration(unrotated, oriented, orientation):
+    """Compare the Exif-oriented calibration with the unrotated one for orientations checked on device."""
+    width = unrotated["intrinsic_matrix_reference_dimensions"]["width"]
+    height = unrotated["intrinsic_matrix_reference_dimensions"]["height"]
+    fx, _, _, _, fy, _, cx, cy, _ = unrotated["intrinsic_matrix_column_major"]
+    dx, dy = unrotated["lens_distortion_center"]["x"], unrotated["lens_distortion_center"]["y"]
+    expected = {
+        1: ((width, height), (fx, fy, cx, cy), (dx, dy)),
+        3: ((width, height), (fx, fy, width - cx, height - cy), (width - dx, height - dy)),
+        6: ((height, width), (fy, fx, height - cy, cx), (height - dy, dx)),
+    }.get(orientation)
+    if expected is None:
+        print(f"Oriented calibration: Exif {orientation} transform not checked on device")
+        return
+    (ref_w, ref_h), (efx, efy, ecx, ecy), (edx, edy) = expected
+    dims = oriented["intrinsic_matrix_reference_dimensions"]
+    assert (dims["width"], dims["height"]) == (ref_w, ref_h), "Oriented calibration size does not match Exif"
+    ofx, o1, o2, o3, ofy, o5, ocx, ocy, o8 = oriented["intrinsic_matrix_column_major"]
+    assert (o1, o2, o3, o5, o8) == (0, 0, 0, 0, 1)
+    for actual, wanted in ((ofx, efx), (ofy, efy), (ocx, ecx), (ocy, ecy),
+                           (oriented["lens_distortion_center"]["x"], edx),
+                           (oriented["lens_distortion_center"]["y"], edy)):
+        assert math.isclose(actual, wanted, abs_tol=0.01), "Oriented calibration does not match Exif"
+    for name in ("lens_distortion_lookup_table", "inverse_lens_distortion_lookup_table"):
+        assert oriented[name] == unrotated[name], f"Oriented {name} differs"
+
+
 def check_calibration(calibration):
     matrix = calibration["intrinsic_matrix_column_major"]
     assert len(matrix) == 9 and all(math.isfinite(v) for v in matrix)
@@ -127,7 +160,13 @@ def check_high_resolution(high, data):
         check_lens_position(high["lens_position_at_request"])
     assert data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9")
     assert jpeg_info(data, allow_missing_orientation=high["source_method"] == "proraw_derived_jpeg") == (
-        (high["width"], high["height"]), high["exif_orientation"])
+        (high["width"], high["height"]), high["exif_orientation"] or 1)
+    if "applied_exif_orientation" in high:
+        if high["source_method"] == "processed_jpeg":
+            assert high["applied_exif_orientation"] in PROCESSED_APPLIED_ORIENTATIONS
+            assert high["width"] > high["height"], "Processed JPEG raster is not sensor-native"
+        else:
+            assert high["applied_exif_orientation"] in range(1, 9)
 
 
 def jpeg_info(data, allow_missing_orientation=False):
@@ -171,6 +210,9 @@ def jpeg_info(data, allow_missing_orientation=False):
 
 def verify(read, names, folder_name):
     manifest = json.loads(read("capture.json"))
+    if manifest.get("schema_version") == 2:
+        return verify_v2(read, names, folder_name, manifest)
+    assert "schema_version" not in manifest, "Unsupported capture schema"
     expected_files = FILES | ({"rgb_48mp.jpg"} if "rgb_48mp" in manifest else set())
     assert set(names) == expected_files, f"Unexpected files: {sorted(set(names) ^ expected_files)}"
     assert manifest["capture_folder"] == folder_name
@@ -273,6 +315,151 @@ def verify(read, names, folder_name):
     print(f"Verified capture {capture_id}")
 
 
+def verify_v2(read, names, folder_name, manifest):
+    assert manifest["capture_folder"] == folder_name
+    assert isinstance(manifest["capture_id"], str) and manifest["capture_id"]
+    assert manifest["device"]["model"] and manifest["device"]["ios_version"]
+    primary = manifest["primary_capture"]
+    depth = primary["depth"]
+    rgb = primary["rgb"]
+    followup = manifest.get("followup_capture")
+    expected_files = FILES | ({"rgb_48mp.jpg"} if followup else set())
+    assert set(names) == expected_files
+    assert primary["camera_device_type"] == "AVCaptureDeviceTypeBuiltInLiDARDepthCamera"
+    assert primary["requested_at_utc"]
+    assert rgb["file"] == "rgb.jpg" and rgb["coordinate_system"] == "encoded_jpeg_raster"
+    assert rgb["lens_correction"] == "system_processed"
+    assert rgb["calibration_file"] == depth["calibration_file"] == "depth_calibration.json"
+    assert rgb["calibration_section"] == "unrotated"
+    orientation = rgb["exif_orientation"]
+    assert orientation in range(1, 9) and rgb["applied_exif_orientation"] in PROCESSED_APPLIED_ORIENTATIONS
+    assert rgb["width"] > rgb["height"], "rgb.jpg raster is not sensor-native"
+    assert jpeg_info(read("rgb.jpg")) == ((rgb["width"], rgb["height"]), orientation)
+    if "lens_position_at_request" in primary:
+        check_lens_position(primary["lens_position_at_request"])
+    assert depth["requested_format"] in ("hdep", "unknown")
+    assert depth["active_format_at_capture"] in ("hdep", "unknown")
+    assert depth["delivered_format"] == "hdis"
+    assert depth["accuracy"] in ("absolute", "relative")
+    assert isinstance(depth["filtered"], bool)
+
+    samples = {}
+    for key, fourcc, unit in (("disparity", "hdis", "inverse_meters"),
+                              ("metric_depth", "hdep", "meters")):
+        info = depth[key]
+        fmt = info["format"]
+        assert info["file"] == f"depth_{fourcc}.bin"
+        assert info["coordinate_system"] == "native_depth_map_unrotated"
+        assert info["calibration_section"] == "unrotated"
+        assert fmt == {"fourcc": fourcc, "unit": unit, "sample_type": "float16",
+                       "byte_order": "little_endian", "row_layout": "packed_no_padding"}
+        width, height = info["width"], info["height"]
+        assert isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0
+        data = read(info["file"])
+        assert len(data) == width * height * 2
+        samples[fourcc] = [value for (value,) in struct.iter_unpack("<e", data)]
+        assert any(math.isfinite(value) and value > 0 for value in samples[fourcc])
+    assert (depth["disparity"]["width"], depth["disparity"]["height"]) == (
+        depth["metric_depth"]["width"], depth["metric_depth"]["height"])
+    assert depth["metric_depth"]["derived_from"] == "disparity"
+
+    png = depth["png"]
+    assert png["file"] == "depth.png" and png["derived_from"] == "metric_depth"
+    assert png["coordinate_system"] == "depth_map_after_exif_orientation"
+    assert png["calibration_section"] == "exif_oriented"
+    assert png["applied_exif_orientation"] == orientation
+    assert png["format"] == {"encoding": "png_gray16", "unit": "mm", "invalid_value": 0}
+    png_width, png_height, png_values = png_pixels(read("depth.png"))
+    native_width, native_height = depth["metric_depth"]["width"], depth["metric_depth"]["height"]
+    expected_size = ((native_height, native_width) if orientation >= 5 else
+                     (native_width, native_height))
+    assert (png_width, png_height) == expected_size == (png["width"], png["height"])
+    assert any(png_values)
+    invalid = outside = 0
+    for index, value in enumerate(samples["hdep"]):
+        if not math.isfinite(value) or value <= 0:
+            expected = 0
+            invalid += 1
+        else:
+            mm = math.floor(value * 1000 + 0.5)
+            if not 1 <= mm <= 65535:
+                expected = 0
+                outside += 1
+            else:
+                expected = mm
+        x, y = oriented_xy(index % native_width, index // native_width,
+                           native_width, native_height, orientation)
+        assert png_values[y * png_width + x] == expected
+    assert png["zero_pixel_counts"] == {"invalid_metric_depth": invalid, "out_of_mm_range": outside}
+    assert png_values.count(0) == invalid + outside
+
+    calibration = json.loads(read("depth_calibration.json"))
+    assert calibration["schema_version"] == 2
+    assert calibration["capture_id"] == manifest["capture_id"]
+    assert calibration["source"] == "AVDepthData.cameraCalibrationData"
+    unrotated, oriented = calibration["unrotated"], calibration["exif_oriented"]
+    assert unrotated["applies_to"] == ["depth_hdis.bin", "depth_hdep.bin"]
+    assert unrotated["reference_image"] == "rgb.jpg"
+    assert unrotated["coordinate_system"] == "encoded_jpeg_raster_unrotated"
+    assert oriented["applies_to"] == "depth.png"
+    assert oriented["coordinate_system"] == "exif_oriented_raster"
+    assert oriented["derived_by"] == "AVDepthData.applyingExifOrientation"
+    for item in (unrotated, oriented):
+        check_calibration(item)
+    assert unrotated["intrinsic_matrix_reference_dimensions"] == {
+        "width": rgb["width"], "height": rgb["height"]}
+    check_oriented_calibration(unrotated, oriented, orientation)
+    check_gravity({"gravity": primary["gravity"]})
+
+    validation = manifest["validation_status"]
+    assert validation["intrinsics_on_rgb_jpeg"] == "unverified"
+    assert validation["rgb_depth_pixel_alignment"] == "unverified"
+    assert validation["gravity_camera_frame_alignment"] in GRAVITY_ALIGNMENT_STATUSES
+    if followup:
+        assert followup["camera_device_type"] == "AVCaptureDeviceTypeBuiltInWideAngleCamera"
+        assert followup["calibration"] == "not_captured"
+        assert followup["requested_at_utc"] > primary["requested_at_utc"]
+        high = followup["rgb"]
+        assert high["file"] == "rgb_48mp.jpg" and high["coordinate_system"] == "encoded_jpeg_raster"
+        assert high["width"] * high["height"] >= 45_000_000
+        assert high["source_method"] in ("processed_jpeg", "proraw_derived_jpeg")
+        assert high["lens_correction"] == ("disabled" if high["source_method"] == "proraw_derived_jpeg"
+                                            else "system_processed")
+        if high["source_method"] == "processed_jpeg":
+            assert high["applied_exif_orientation"] in PROCESSED_APPLIED_ORIENTATIONS
+            assert high["exif_orientation"] in range(1, 9)
+            assert high["width"] > high["height"], "rgb_48mp.jpg raster is not sensor-native"
+        else:
+            assert high["applied_exif_orientation"] in range(1, 9)
+            assert (high["height"] > high["width"]) == (high["applied_exif_orientation"] >= 5)
+            assert high["exif_orientation"] is None or high["exif_orientation"] in range(1, 9)
+        assert jpeg_info(read("rgb_48mp.jpg"),
+                         allow_missing_orientation=high["source_method"] == "proraw_derived_jpeg") == (
+            (high["width"], high["height"]), high["exif_orientation"] or 1)
+        for key, checker in (("zoom_factor_at_request", lambda x: math.isfinite(x) and x >= 1),
+                             ("lens_position_at_request", lambda x: math.isfinite(x) and 0 <= x <= 1)):
+            if key in followup:
+                assert checker(followup[key])
+        if "seconds_after_primary_capture" in followup:
+            assert math.isclose(followup["seconds_after_primary_capture"],
+                                followup["captured_host_time_seconds"] - primary["captured_host_time_seconds"],
+                                abs_tol=0.001)
+            assert followup["seconds_after_primary_capture"] > 0
+        check_gravity({"gravity": followup["gravity"]})
+        assert validation["followup_rgb_depth_alignment"] == "unverified_separate_capture"
+    else:
+        assert "followup_rgb_depth_alignment" not in validation
+    print(f"rgb.jpg: {rgb['width']}x{rgb['height']}, Exif {orientation}, "
+          f"landscape raster: {rgb['width'] > rgb['height']}; "
+          f"camera_frame: {primary['gravity'].get('camera_frame', 'unavailable')}")
+    if followup:
+        high = followup["rgb"]
+        print(f"rgb_48mp.jpg: {high['width']}x{high['height']}, "
+              f"Exif {high['exif_orientation']}, landscape raster: {high['width'] > high['height']}; "
+              f"camera_frame: {followup['gravity'].get('camera_frame', 'unavailable')}")
+    print(f"Verified v2 capture {manifest['capture_id']}")
+
+
 def verify_calibration(read, names, folder_name):
     images = sorted(name for name in names if name.startswith("rgb_") and name.endswith(".jpg"))
     assert images, "No calibration images"
@@ -310,6 +497,10 @@ def verify_calibration(read, names, folder_name):
             assert metadata["width"] * metadata["height"] == 4032 * 3024
             assert jpeg_info(read(image)) == (
                 (metadata["width"], metadata["height"]), metadata["exif_orientation"])
+            # Older 12MP calibration sets have no applied_exif_orientation.
+            if "applied_exif_orientation" in metadata:
+                assert metadata["applied_exif_orientation"] == 1
+                assert metadata["width"] > metadata["height"], "Processed 12MP JPEG is not a landscape raster"
             # Older 12MP calibration sets have neither field; newer sets must have both.
             apple = metadata.get("apple_calibration")
             apple_sets.add(apple is not None)

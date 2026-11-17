@@ -124,6 +124,8 @@ extension CaptureStore {
             "apple_calibration": calibration,
             "width": width, "height": height,
             "exif_orientation": orientation,
+            // Processed JPEGs keep the sensor raster; apple_calibration applies without rotation.
+            "applied_exif_orientation": 1,
             "requested_at_utc": utcString(requestedAt),
             "source_method": "processed_jpeg",
             "lens_correction": "system_processed",
@@ -140,26 +142,28 @@ extension CaptureStore {
                            index: Int, requestedAt: Date, capturedHostTime: TimeInterval?,
                            zoomFactor: Double?, lensPosition: Float?) throws {
         let jpeg: Data
-        let orientationOverride: Int?
+        let appliedExifOrientation: Int
         if proRAW {
-            jpeg = try proRAWToJPEG(photo)
-            orientationOverride = 1
+            let rendered = try proRAWToJPEG(photo)
+            jpeg = rendered.jpeg
+            appliedExifOrientation = rendered.appliedExifOrientation
         } else {
             guard let data = photo.fileDataRepresentation() else {
                 throw RecorderError.message("較正用JPEGを取得できません")
             }
             jpeg = data
-            orientationOverride = nil
+            appliedExifOrientation = 1
         }
         guard let info = jpegInfo(jpeg), info.width * info.height >= CaptureResolution.minimum48MPPixels,
-              let orientation = orientationOverride ?? info.orientation else {
+              (proRAW || info.orientation != nil) else {
             throw RecorderError.message("較正用写真が48MPに達しないか、向きが不明です")
         }
         let width = info.width, height = info.height
         var metadata: [String: Any] = [
             "file": String(format: "rgb_48mp_%04d.jpg", index),
             "width": width, "height": height,
-            "exif_orientation": orientation,
+            "exif_orientation": info.orientation.map { $0 as Any } ?? NSNull(),
+            "applied_exif_orientation": appliedExifOrientation,
             "requested_at_utc": utcString(requestedAt),
             "source_method": proRAW ? "proraw_derived_jpeg" : "processed_jpeg",
             "lens_correction": proRAW ? "disabled" : "system_processed",

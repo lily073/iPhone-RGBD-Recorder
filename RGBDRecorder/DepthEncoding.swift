@@ -61,8 +61,12 @@ func processDepth(photo: AVCapturePhoto, orientation: Int) throws -> ProcessedDe
     let png = try encodeGray16(pixels.values, width: width, height: height)
     try verifyGray16(png, expected: pixels.values, width: width, height: height)
 
-    let nativeCalibrationJSON = try calibrationJSON(nativeCalibration, appliesTo: ["depth_hdis.bin", "depth_hdep.bin"])
-    let pngCalibrationJSON = try calibrationJSON(calibration, appliesTo: "depth.png")
+    var nativeCalibrationJSON = try calibrationJSON(nativeCalibration, appliesTo: ["depth_hdis.bin", "depth_hdep.bin"])
+    nativeCalibrationJSON["coordinate_system"] = "encoded_jpeg_raster_unrotated"
+    nativeCalibrationJSON["reference_image"] = "rgb.jpg"
+    var pngCalibrationJSON = try calibrationJSON(calibration, appliesTo: "depth.png")
+    pngCalibrationJSON["coordinate_system"] = "exif_oriented_raster"
+    pngCalibrationJSON["derived_by"] = "AVDepthData.applyingExifOrientation"
     return ProcessedDepth(rawDepth: rawDepth, metricDepth: metricDepth,
                           hdis: hdis, hdep: hdep, png: png,
                           nativeWidth: nativeWidth, nativeHeight: nativeHeight,

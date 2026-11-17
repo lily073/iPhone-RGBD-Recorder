@@ -21,7 +21,8 @@ enum CleanZIPWriter {
               metadata["capture_folder"] as? String == folderName else {
             throw ZIPError.invalidCaptureID
         }
-        let names = metadata["rgb_48mp"] == nil ? captureFileNames : captureFileNames + ["rgb_48mp.jpg"]
+        let names = metadata["followup_capture"] == nil && metadata["rgb_48mp"] == nil
+            ? captureFileNames : captureFileNames + ["rgb_48mp.jpg"]
         guard Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)) == Set(names) else {
             throw ZIPError.invalidFileSet
         }

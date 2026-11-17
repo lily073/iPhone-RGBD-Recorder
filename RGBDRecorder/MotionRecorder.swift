@@ -65,10 +65,11 @@ final class MotionRecorder {
             "CoreMotion device axes: +x right edge, +y top edge, +z out of the screen (portrait, screen facing the user)"
         // Exif orientation 6 for portrait shots means the unrotated raster's +x points to the
         // device bottom and +y to the device left (seen from the back camera), so
-        // camera = (-device.y, -device.x, -device.z).
+        // camera = (-device.y, -device.x, -device.z). The mapping is fixed by the sensor mounting;
+        // device captures with Exif 1, 3 and 6 confirmed it against the saved rasters.
         record["camera_frame"] = [-g.y, -g.x, -g.z]
         record["camera_frame_definition"] =
-            "Unrotated JPEG and depth_*.bin raster: +x right (column), +y down (row), +z along the optical axis toward the scene; same frame as the native calibration"
+            "Sensor-native back-camera raster axes: +x right (column), +y down (row), +z along the optical axis toward the scene; derived from device_frame as (-y, -x, -z); independent of Exif orientation; same frame as the unrotated calibration. Map to an image's pixels with its applied_exif_orientation (see validation_status.gravity_camera_frame_alignment)"
         return record
     }
 }
