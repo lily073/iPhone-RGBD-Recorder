@@ -1,5 +1,24 @@
-import SwiftUI
+import Foundation
 import AVFoundation
+
+struct HighResolutionContext {
+    enum Mode { case processed, proRAW }
+    enum Purpose {
+        case normal(captureID: String, baseZIPError: String?)
+        case calibration(index: Int)
+    }
+    let folderName: String
+    let purpose: Purpose
+    var requestID: Int64
+    var requestedAt: Date
+    let requestedDimensions: CMVideoDimensions
+    var mode: Mode = .processed
+    var photo: AVCapturePhoto?
+    var processingError: Error?
+    var zoomFactorAtRequest: Double? = nil
+    var lensPositionAtRequest: Float? = nil
+    var retryCount = 0
+}
 
 // Wide-camera capture and return to the LiDAR session. Called on the capture queue.
 extension RGBDRecorder {
@@ -179,7 +198,7 @@ extension RGBDRecorder {
             }
             let hostTime = hostSeconds(photo.timestamp, session: highResolutionSession)
             if case .calibration(let index) = context.purpose {
-                try store.saveCalibrationPhoto(photo, proRAW: context.mode == .proRAW,
+                try store.saveCalibration48(photo, proRAW: context.mode == .proRAW,
                                                folderName: context.folderName,
                                                index: index,
                                                requestedAt: context.requestedAt,

@@ -111,6 +111,10 @@ def check_gravity(manifest):
           f"sample offset {gravity['sample_offset_seconds'] * 1000:.1f} ms")
 
 
+def check_lens_position(value):
+    assert math.isfinite(value) and 0 <= value <= 1, "Lens position must be in 0...1"
+
+
 def check_high_resolution(high, data):
     assert high["width"] * high["height"] >= 45_000_000
     assert high["source_method"] in ("processed_jpeg", "proraw_derived_jpeg")
@@ -120,8 +124,7 @@ def check_high_resolution(high, data):
     if "zoom_factor_at_request" in high:
         assert math.isfinite(high["zoom_factor_at_request"]) and high["zoom_factor_at_request"] >= 1
     if "lens_position_at_request" in high:
-        assert math.isfinite(high["lens_position_at_request"])
-        assert 0 <= high["lens_position_at_request"] <= 1
+        check_lens_position(high["lens_position_at_request"])
     assert data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9")
     assert jpeg_info(data, allow_missing_orientation=high["source_method"] == "proraw_derived_jpeg") == (
         (high["width"], high["height"]), high["exif_orientation"])
@@ -181,6 +184,8 @@ def verify(read, names, folder_name):
     assert jpeg_info(rgb) == ((manifest["rgb"]["width"], manifest["rgb"]["height"]), orientation)
     if "lens_correction" in manifest["rgb"]:
         assert manifest["rgb"]["lens_correction"] == "system_processed"
+    if "lens_position_at_request" in manifest["rgb"]:
+        check_lens_position(manifest["rgb"]["lens_position_at_request"])
     if "rgb_48mp" in manifest:
         high = manifest["rgb_48mp"]
         assert high["file"] == "rgb_48mp.jpg"
@@ -273,7 +278,7 @@ def verify_calibration(read, names, folder_name):
     assert images, "No calibration images"
     if folder_name.startswith("calibration_"):
         match = re.fullmatch(
-            r"calibration_(12|48)mp_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_[2-9]\d*)?",
+            r"calibration_(12|48)mp_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_(?:[2-9]|[1-9]\d+))?",
             folder_name,
         )
         assert match, "Invalid calibration folder name"
@@ -287,6 +292,7 @@ def verify_calibration(read, names, folder_name):
     corrections = set()
     sizes = set()
     resolutions = set()
+    apple_sets = set()
     for image in images:
         metadata = json.loads(read(image[:-4] + ".json"))
         assert metadata["file"] == image
@@ -304,10 +310,22 @@ def verify_calibration(read, names, folder_name):
             assert metadata["width"] * metadata["height"] == 4032 * 3024
             assert jpeg_info(read(image)) == (
                 (metadata["width"], metadata["height"]), metadata["exif_orientation"])
+            # Older 12MP calibration sets have neither field; newer sets must have both.
+            apple = metadata.get("apple_calibration")
+            apple_sets.add(apple is not None)
+            if apple is not None:
+                assert apple["applies_to"] == image
+                assert apple["source"] == "AVDepthData.cameraCalibrationData"
+                assert apple["coordinate_system"] == "encoded_jpeg_raster_unrotated"
+                check_calibration(apple)
+                dimensions = apple["intrinsic_matrix_reference_dimensions"]
+                assert (dimensions["width"], dimensions["height"]) == (metadata["width"], metadata["height"])
+                check_lens_position(metadata["lens_position_at_request"])
         methods.add(metadata["source_method"])
         corrections.add(metadata["lens_correction"])
         sizes.add(tuple(sorted((metadata["width"], metadata["height"]))))
     assert len(methods) == len(corrections) == len(sizes) == len(resolutions) == 1, "Mixed calibration capture settings"
+    assert len(apple_sets) <= 1, "Apple calibration data is recorded for only some images"
     print(f"Verified {len(images)} calibration images in {folder_name}")
 
 

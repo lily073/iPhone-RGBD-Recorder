@@ -12,6 +12,7 @@ struct CaptureContext {
     let date: Date
     let requestID: Int64
     let activeDepthFormatFourCC: String
+    let lensPositionAtRequest: Float?
     let purpose: Purpose
     var photos: [AVCapturePhoto] = []
     var processingError: Error?
@@ -23,26 +24,11 @@ struct CaptureContext {
 }
 
 enum CaptureResolution {
+    /// The LiDAR camera's 12MP photo size, used for normal and 12MP calibration captures.
+    static let photo12MP = CMVideoDimensions(width: 4032, height: 3024)
+    static let photo12MPPixels = Int(photo12MP.width) * Int(photo12MP.height)
+    /// A 48MP photo is accepted only when its actual pixel count reaches this value.
     static let minimum48MPPixels = 45_000_000
-}
-
-struct HighResolutionContext {
-    enum Mode { case processed, proRAW }
-    enum Purpose {
-        case normal(captureID: String, baseZIPError: String?)
-        case calibration(index: Int)
-    }
-    let folderName: String
-    let purpose: Purpose
-    var requestID: Int64
-    var requestedAt: Date
-    let requestedDimensions: CMVideoDimensions
-    var mode: Mode = .processed
-    var photo: AVCapturePhoto?
-    var processingError: Error?
-    var zoomFactorAtRequest: Double? = nil
-    var lensPositionAtRequest: Float? = nil
-    var retryCount = 0
 }
 
 final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
@@ -70,104 +56,24 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     var pendingBaseZIPFolder: String?
     var calibrationFolder: String?
     var calibrationCaptureCount = 0 // Accessed on capture queue.
-    private let depthOutput = AVCaptureDepthDataOutput()
+    let depthOutput = AVCaptureDepthDataOutput()
     let depthQueue = DispatchQueue(label: "RGBDRecorder.depthPreview", qos: .utility)
     var depthPreviewEnabled = false // Accessed only on depthQueue.
     var lastDepthPreviewTime: TimeInterval = 0 // Accessed only on depthQueue.
-    private var hasDepthOutput = false
-    private var lastDepthFrameAt: Date?
+    var hasDepthOutput = false
+    var lastDepthFrameAt: Date?
     var previewGeneration = 0
-    private weak var previewLayer: AVCaptureVideoPreviewLayer?
-    private var previewRotationCoordinator: AVCaptureDevice.RotationCoordinator?
-    private var previewRotationObservation: NSKeyValueObservation?
+    weak var previewLayer: AVCaptureVideoPreviewLayer?
+    var previewRotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    var previewRotationObservation: NSKeyValueObservation?
     var calibrationRotationCoordinator: AVCaptureDevice.RotationCoordinator?
     var calibrationRotationObservation: NSKeyValueObservation?
-    private var captureDevice: AVCaptureDevice?
+    var captureDevice: AVCaptureDevice?
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var selectedDepthFormat: OSType?
     var context: CaptureContext?
     let store = CaptureStore()
     let motion = MotionRecorder()
-
-    func attachPreview(_ layer: AVCaptureVideoPreviewLayer) {
-        previewLayer = layer
-        layer.session = calibrationMode && calibrationResolution == 48 ? calibrationPreviewSession : session
-        layer.videoGravity = .resizeAspect
-        if calibrationMode && calibrationResolution == 48 {
-            if let camera = calibrationPreviewCamera {
-                let coordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: layer)
-                calibrationRotationCoordinator = coordinator
-                calibrationRotationObservation = coordinator.observe(
-                    \.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]
-                ) { [weak layer] coordinator, _ in
-                    let angle = coordinator.videoRotationAngleForHorizonLevelPreview
-                    DispatchQueue.main.async {
-                        if let connection = layer?.connection, connection.isVideoRotationAngleSupported(angle) {
-                            connection.videoRotationAngle = angle
-                        }
-                    }
-                }
-            }
-        } else {
-            queue.async { self.configurePreviewRotation() }
-        }
-    }
-
-    func configurePreviewRotation() {
-        guard let camera = captureDevice else { return }
-        DispatchQueue.main.async { [self] in
-            guard let layer = self.previewLayer else { return }
-            let coordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: layer)
-            self.previewRotationCoordinator = coordinator
-            self.previewRotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) { [weak self, weak layer] coordinator, _ in
-                let angle = coordinator.videoRotationAngleForHorizonLevelPreview
-                DispatchQueue.main.async {
-                    if let connection = layer?.connection, connection.isVideoRotationAngleSupported(angle) {
-                        connection.videoRotationAngle = angle
-                    }
-                }
-                self?.queue.async {
-                    guard let connection = self?.depthOutput.connection(with: .depthData),
-                          connection.isVideoRotationAngleSupported(angle) else { return }
-                    connection.videoRotationAngle = angle
-                }
-            }
-        }
-    }
-
-    func togglePreview() {
-        showingDepth.toggle()
-        previewGeneration += 1
-        let enabled = showingDepth
-        depthQueue.async { self.depthPreviewEnabled = enabled }
-        if enabled {
-            depthPreviewImage = nil
-            lastDepthFrameAt = nil
-            depthPreviewMessage = hasDepthOutput ? "Depth信号を待っています" : "Depthプレビューを取得できません"
-            if hasDepthOutput {
-                checkDepthPreview(generation: previewGeneration)
-            }
-        }
-    }
-
-    func receivedDepthPreviewFrame(_ image: CGImage) {
-        guard showingDepth else { return }
-        depthPreviewImage = image
-        lastDepthFrameAt = Date()
-        depthPreviewMessage = "近: 明るい  ·  遠: 暗い  ·  無効画素: 市松模様"
-    }
-
-    private func checkDepthPreview(generation: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let self, self.showingDepth, !self.calibrationMode,
-                  self.previewGeneration == generation else { return }
-            if self.lastDepthFrameAt.map({ Date().timeIntervalSince($0) > 3 }) ?? true {
-                self.depthPreviewImage = nil
-                self.depthPreviewMessage = "Depthプレビューを取得できません"
-            }
-            self.checkDepthPreview(generation: generation)
-        }
-    }
 
     func start() {
         AVCaptureDevice.requestAccess(for: .video) { granted in
@@ -195,7 +101,9 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
             let candidates = camera.formats.compactMap { format -> (AVCaptureDevice.Format, AVCaptureDevice.Format, Int)? in
                 let video = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
                 guard Int(video.width) * Int(video.height) <= 3_000_000,
-                      format.supportedMaxPhotoDimensions.contains(where: { $0.width == 4032 && $0.height == 3024 })
+                      format.supportedMaxPhotoDimensions.contains(where: {
+                          $0.width == CaptureResolution.photo12MP.width && $0.height == CaptureResolution.photo12MP.height
+                      })
                 else { return nil }
                 let supported = format.supportedDepthDataFormats.filter {
                     CMFormatDescriptionGetMediaSubType($0.formatDescription) == kCVPixelFormatType_DepthFloat16
@@ -218,7 +126,7 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
             camera.unlockForConfiguration()
             captureDevice = camera
             selectedDepthFormat = depthType
-            output.maxPhotoDimensions = CMVideoDimensions(width: 4032, height: 3024)
+            output.maxPhotoDimensions = CaptureResolution.photo12MP
             guard output.isDepthDataDeliverySupported else { throw RecorderError.message("Depth配信が利用できません") }
             output.isDepthDataDeliveryEnabled = true
             var configuredDepthOutput = false
@@ -282,7 +190,7 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
             }
             connection.videoRotationAngle = angle
             let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
-            settings.maxPhotoDimensions = CMVideoDimensions(width: 4032, height: 3024)
+            settings.maxPhotoDimensions = CaptureResolution.photo12MP
             settings.photoQualityPrioritization = .quality
             settings.isDepthDataDeliveryEnabled = true
             settings.embedsDepthDataInPhoto = false
@@ -295,7 +203,8 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
                 self.finish("較正フォルダがありません"); return
             }
             let calibrationIndex = calibrationFolder == nil ? 0 : self.calibrationCaptureCount + 1
-            let folderName = self.store.nextFolderName(for: date)
+            // A 12MP calibration shot is saved into the session folder, so it needs no capture folder name.
+            let folderName = calibrationFolder ?? self.store.nextFolderName(for: date)
             if includeHighResolution {
                 do { try self.store.beginFollowupCapture(folderName: folderName) }
                 catch { self.finish("48MP追加撮影の準備失敗: \(error.localizedDescription)"); return }
@@ -306,6 +215,7 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
             self.context = CaptureContext(id: UUID().uuidString, folderName: folderName,
                                           date: date, requestID: settings.uniqueID,
                                           activeDepthFormatFourCC: activeDepthFormatFourCC,
+                                          lensPositionAtRequest: self.captureDevice?.lensPosition,
                                           purpose: purpose)
             self.output.capturePhoto(with: settings, delegate: self)
         }
@@ -343,10 +253,11 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
                 }
                 let hostTime = self.hostSeconds(photo.timestamp, session: self.session)
                 if case .calibration(let folder, let index) = context.purpose {
-                    try self.store.saveCalibration12Photo(photo, folderName: folder,
+                    try self.store.saveCalibration12(photo, folderName: folder,
                                                           index: index,
                                                           requestedAt: context.date,
-                                                          capturedHostTime: hostTime)
+                                                          capturedHostTime: hostTime,
+                                                          lensPosition: context.lensPositionAtRequest)
                     self.calibrationCaptureCount = index
                     self.finish("較正用12MP撮影済み: \(index)枚。通常撮影に戻るとZIPを作成します")
                     return
@@ -365,6 +276,9 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
                                 self.zipFailureSuffix(zipError))
                 }
             } catch {
+                if context.includeHighResolution {
+                    self.store.cancelFollowupCapture(folderName: context.folderName)
+                }
                 self.finish("保存失敗: \(error.localizedDescription)")
             }
         }

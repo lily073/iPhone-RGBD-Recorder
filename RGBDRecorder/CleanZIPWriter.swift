@@ -38,7 +38,7 @@ enum CleanZIPWriter {
         guard !images.isEmpty else { throw ZIPError.invalidFileSet }
         let folderName = folder.lastPathComponent
         if folderName.hasPrefix("calibration_") {
-            let pattern = #"^calibration_(12|48)mp_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_[2-9]\d*)?$"#
+            let pattern = #"^calibration_(12|48)mp_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_(?:[2-9]|[1-9]\d+))?$"#
             let regex = try NSRegularExpression(pattern: pattern)
             let range = NSRange(folderName.startIndex..., in: folderName)
             guard let match = regex.firstMatch(in: folderName, range: range),
@@ -117,7 +117,7 @@ enum CleanZIPWriter {
             var copied: UInt64 = 0
             var copiedCRC: uLong = 0
             do {
-                while let chunk = try input.read(upToCount: chunkSize), !chunk.isEmpty {
+                try forEachChunk(of: input) { chunk in
                     try write(chunk)
                     copied += UInt64(chunk.count)
                     copiedCRC = updatedCRC(copiedCRC, with: chunk)
@@ -182,12 +182,21 @@ enum CleanZIPWriter {
         defer { try? input.close() }
         var size: UInt64 = 0
         var crc: uLong = 0
-        while let chunk = try input.read(upToCount: chunkSize), !chunk.isEmpty {
+        try forEachChunk(of: input) { chunk in
             size += UInt64(chunk.count)
             guard size <= UInt32.max else { throw ZIPError.tooLarge }
             crc = updatedCRC(crc, with: chunk)
         }
         return (UInt32(size), UInt32(truncatingIfNeeded: crc))
+    }
+
+    /// Reads one chunk per autorelease pool so a long loop on a GCD queue keeps only one chunk alive.
+    private static func forEachChunk(of input: FileHandle, _ body: (Data) throws -> Void) throws {
+        while try autoreleasepool(invoking: { () throws -> Bool in
+            guard let chunk = try input.read(upToCount: chunkSize), !chunk.isEmpty else { return false }
+            try body(chunk)
+            return true
+        }) {}
     }
 
     private static func updatedCRC(_ current: uLong, with data: Data) -> uLong {

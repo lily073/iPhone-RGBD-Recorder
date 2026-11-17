@@ -1,21 +1,15 @@
 import Foundation
 import AVFoundation
-import ImageIO
 import UIKit
-import CoreImage
 
 // Owns capture folders and transfer archives; called only from the recorder queue.
 final class CaptureStore {
     func save(photo: AVCapturePhoto, context: CaptureContext, gravity: [String: Any],
               selectedDepthFormat: OSType?, capturedHostTime: TimeInterval?,
               deferZIP: Bool = false) throws -> String? {
-        guard let jpeg = photo.fileDataRepresentation(),
-              let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-              let rgbWidth = properties[kCGImagePropertyPixelWidth as String] as? Int,
-              let rgbHeight = properties[kCGImagePropertyPixelHeight as String] as? Int,
-              let orientation = properties[kCGImagePropertyOrientation as String] as? Int,
-              (1...8).contains(orientation) else { throw RecorderError.message("JPEGまたはExif向きを読み取れません") }
+        guard let jpeg = photo.fileDataRepresentation(), let info = jpegInfo(jpeg),
+              let orientation = info.orientation else { throw RecorderError.message("JPEGまたはExif向きを読み取れません") }
+        let rgbWidth = info.width, rgbHeight = info.height
         let processed = try processDepth(photo: photo, orientation: orientation)
         let captures = documents().appendingPathComponent("Captures", isDirectory: true)
         try FileManager.default.createDirectory(at: captures, withIntermediateDirectories: true)
@@ -68,6 +62,10 @@ final class CaptureStore {
             "rgb_depth_alignment": "unverified"
         ]
         if let capturedHostTime { metadata["captured_host_time_seconds"] = capturedHostTime }
+        if let lensPosition = context.lensPositionAtRequest, var rgb = metadata["rgb"] as? [String: Any] {
+            rgb["lens_position_at_request"] = Double(lensPosition)
+            metadata["rgb"] = rgb
+        }
         // The manifest is written last. The readable folder appears only after all six files exist.
         try writeJSON(metadata, at: staging.appendingPathComponent("capture.json"))
         guard try FileManager.default.contentsOfDirectory(atPath: staging.path).sorted() ==
@@ -113,7 +111,7 @@ final class CaptureStore {
                               requestedAt: Date, capturedHostTime: TimeInterval?,
                               gravity: [String: Any], zoomFactor: Double?,
                               lensPosition: Float?) throws {
-        let image = try highResolutionImage(rawPhoto: rawPhoto)
+        let image = try proRAWToJPEG(rawPhoto)
         try appendHighResolutionJPEG(image, captureID: captureID, folderName: folderName,
                                      requestedAt: requestedAt, capturedHostTime: capturedHostTime,
                                      gravity: gravity, sourceMethod: "proraw_derived_jpeg",
@@ -121,45 +119,15 @@ final class CaptureStore {
                                      zoomFactor: zoomFactor, lensPosition: lensPosition)
     }
 
-    private func highResolutionImage(rawPhoto: AVCapturePhoto) throws -> Data {
-        guard let dng = rawPhoto.fileDataRepresentation(),
-              let source = CGImageSourceCreateWithData(dng as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-              let orientation = properties[kCGImagePropertyOrientation as String] as? Int,
-              (1...8).contains(orientation),
-              let rawFilter = CIRAWFilter(imageData: dng, identifierHint: AVFileType.dng.rawValue) else {
-            throw RecorderError.message("ProRAW画像をRGBに変換できません")
-        }
-        rawFilter.isLensCorrectionEnabled = false
-        guard let rawImage = rawFilter.outputImage else {
-            throw RecorderError.message("ProRAW画像をRGBに変換できません")
-        }
-        // CIRAWFilter already applies the DNG orientation to its output image.
-        let oriented = rawImage
-        let expectsPortrait = (5...8).contains(orientation)
-        guard (oriented.extent.height > oriented.extent.width) == expectsPortrait,
-              oriented.extent.width * oriented.extent.height >= CGFloat(CaptureResolution.minimum48MPPixels),
-              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let jpeg = CIContext(options: [.cacheIntermediates: false])
-                .jpegRepresentation(of: oriented, colorSpace: colorSpace, options: [:]) else {
-            throw RecorderError.message("ProRAWから48MP JPEGを生成できません")
-        }
-        return jpeg
-    }
-
     private func appendHighResolutionJPEG(_ jpeg: Data, captureID: String, folderName: String,
                                           requestedAt: Date, capturedHostTime: TimeInterval?,
                                           gravity: [String: Any], sourceMethod: String,
                                           orientationOverride: Int?, lensCorrection: String,
                                           zoomFactor: Double?, lensPosition: Float?) throws {
-        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-              let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
-              let orientation = orientationOverride ?? properties[kCGImagePropertyOrientation as String] as? Int,
-              (1...8).contains(orientation) else {
+        guard let info = jpegInfo(jpeg), let orientation = orientationOverride ?? info.orientation else {
             throw RecorderError.message("48MP JPEGまたはExif向きを読み取れません")
         }
+        let width = info.width, height = info.height
         guard width * height >= CaptureResolution.minimum48MPPixels else {
             throw RecorderError.message("追加撮影の実解像度が48MPに達しません（\(width)×\(height)）")
         }
@@ -206,6 +174,14 @@ final class CaptureStore {
         let captures = documents().appendingPathComponent("Captures", isDirectory: true)
         try FileManager.default.createDirectory(at: captures, withIntermediateDirectories: true)
         try Data().write(to: followupMarker(folderName), options: .atomic)
+    }
+
+    /// Removes the marker when the 12MP capture failed before its folder was completed.
+    /// A completed folder keeps its marker so that the next launch discards it as unfinished.
+    func cancelFollowupCapture(folderName: String) {
+        let folder = documents().appendingPathComponent("Captures/\(folderName)", isDirectory: true)
+        guard !FileManager.default.fileExists(atPath: folder.path) else { return }
+        try? FileManager.default.removeItem(at: followupMarker(folderName))
     }
 
     func finishFollowupCapture(folderName: String) throws {
@@ -278,217 +254,5 @@ final class CaptureStore {
                 exports.appendingPathComponent("\($0.lastPathComponent).zip").path)) &&
             (try? CleanZIPWriter.captureFiles(in: $0)) != nil
         }.map(\.lastPathComponent).sorted().last
-    }
-
-    func newCalibrationFolder(resolution: Int) throws -> String {
-        let base = "calibration_\(resolution)mp_\(localFolderString(Date()))"
-        let calibration = documents().appendingPathComponent("Calibration", isDirectory: true)
-        let exports = documents().appendingPathComponent("CalibrationExports", isDirectory: true)
-        var name = base
-        var suffix = 2
-        while FileManager.default.fileExists(atPath: calibration.appendingPathComponent(name).path) ||
-                FileManager.default.fileExists(atPath: exports.appendingPathComponent("\(name).zip").path) ||
-                FileManager.default.fileExists(atPath: calibrationMarker(name).path) {
-            name = "\(base)_\(suffix)"
-            suffix += 1
-        }
-        let folder = calibration.appendingPathComponent(name, isDirectory: true)
-        try FileManager.default.createDirectory(at: calibration, withIntermediateDirectories: true)
-        let marker = calibrationMarker(name)
-        try Data().write(to: marker, options: .atomic)
-        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
-        catch { try? FileManager.default.removeItem(at: marker); throw error }
-        return name
-    }
-
-    // An unfinished session is disposable. Keep the marker until both the folder and ZIP exist.
-    func discardIncompleteCalibrationSessions() throws {
-        let calibration = documents().appendingPathComponent("Calibration", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: calibration.path) else { return }
-        let names = try FileManager.default.contentsOfDirectory(atPath: calibration.path)
-        for markerName in names where markerName.hasPrefix(".pending-calibration_") {
-            let name = String(markerName.dropFirst(".pending-".count))
-            try discardCalibrationFolder(folderName: name)
-        }
-    }
-
-    func finishCalibrationFolder(folderName: String) throws -> Bool {
-        let folder = documents().appendingPathComponent("Calibration/\(folderName)", isDirectory: true)
-        let images = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".jpg") }
-        if images.isEmpty {
-            try discardCalibrationFolder(folderName: folderName)
-            return false
-        }
-        try rebuildCalibrationZIP(folderName: folderName)
-        try FileManager.default.removeItem(at: calibrationMarker(folderName))
-        return true
-    }
-
-    func retryCalibrationZIP(folderName: String) throws -> Bool {
-        if FileManager.default.fileExists(atPath: calibrationMarker(folderName).path) {
-            return try finishCalibrationFolder(folderName: folderName)
-        } else {
-            try rebuildCalibrationZIP(folderName: folderName)
-            return true
-        }
-    }
-
-    private func discardCalibrationFolder(folderName: String) throws {
-        let manager = FileManager.default
-        let calibration = documents().appendingPathComponent("Calibration", isDirectory: true)
-        let folder = calibration.appendingPathComponent(folderName, isDirectory: true)
-        let zip = documents().appendingPathComponent("CalibrationExports/\(folderName).zip")
-        for url in [folder, zip, calibrationMarker(folderName)] where manager.fileExists(atPath: url.path) {
-            try manager.removeItem(at: url)
-        }
-    }
-
-    private func calibrationMarker(_ folderName: String) -> URL {
-        documents().appendingPathComponent("Calibration/.pending-\(folderName)")
-    }
-
-    func rebuildCalibrationZIP(folderName: String) throws {
-        let folder = documents().appendingPathComponent("Calibration/\(folderName)", isDirectory: true)
-        let exports = documents().appendingPathComponent("CalibrationExports", isDirectory: true)
-        try FileManager.default.createDirectory(at: exports, withIntermediateDirectories: true)
-        let destination = exports.appendingPathComponent("\(folderName).zip")
-        try CleanZIPWriter.writeCalibration(folder: folder, to: destination)
-    }
-
-    func calibrationFolderNeedingZIP() -> String? {
-        let calibration = documents().appendingPathComponent("Calibration", isDirectory: true)
-        let exports = documents().appendingPathComponent("CalibrationExports", isDirectory: true)
-        guard let folders = try? FileManager.default.contentsOfDirectory(at: calibration,
-                                                                          includingPropertiesForKeys: [.isDirectoryKey]) else {
-            return nil
-        }
-        return folders.filter {
-            let name = $0.lastPathComponent
-            let legacyName = name.range(
-                of: #"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_[0-9A-Fa-f]{8})?$"#,
-                options: .regularExpression
-            ) != nil
-            return (name.hasPrefix("calibration_") || legacyName) &&
-            (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true &&
-            !FileManager.default.fileExists(atPath: calibrationMarker($0.lastPathComponent).path) &&
-            !FileManager.default.fileExists(atPath:
-                exports.appendingPathComponent("\($0.lastPathComponent).zip").path) &&
-            (try? CleanZIPWriter.calibrationFiles(in: $0)) != nil
-        }.map(\.lastPathComponent).sorted().last
-    }
-
-    func saveCalibration12Photo(_ photo: AVCapturePhoto, folderName: String,
-                                index: Int, requestedAt: Date,
-                                capturedHostTime: TimeInterval?) throws {
-        guard let jpeg = photo.fileDataRepresentation(),
-              let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-              let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
-              width * height == 4032 * 3024,
-              let orientation = properties[kCGImagePropertyOrientation as String] as? Int,
-              (1...8).contains(orientation) else {
-            throw RecorderError.message("較正用写真が12MPでないか、向きが不明です")
-        }
-        var metadata: [String: Any] = [
-            "file": String(format: "rgb_12mp_%04d.jpg", index),
-            "width": width, "height": height,
-            "exif_orientation": orientation,
-            "requested_at_utc": utcString(requestedAt),
-            "source_method": "processed_jpeg",
-            "lens_correction": "system_processed",
-            "camera_device_type": AVCaptureDevice.DeviceType.builtInLiDARDepthCamera.rawValue,
-            "device_model": deviceModelIdentifier(), "ios_version": UIDevice.current.systemVersion,
-            "coordinate_system": "encoded_jpeg_raster"
-        ]
-        if let capturedHostTime { metadata["captured_host_time_seconds"] = capturedHostTime }
-        try writeCalibrationPair(jpeg, metadata: metadata, folderName: folderName)
-    }
-
-    func saveCalibrationPhoto(_ photo: AVCapturePhoto, proRAW: Bool, folderName: String,
-                              index: Int, requestedAt: Date, capturedHostTime: TimeInterval?,
-                              zoomFactor: Double?, lensPosition: Float?) throws {
-        let jpeg: Data
-        let orientationOverride: Int?
-        if proRAW {
-            jpeg = try highResolutionImage(rawPhoto: photo)
-            orientationOverride = 1
-        } else {
-            guard let data = photo.fileDataRepresentation() else {
-                throw RecorderError.message("較正用JPEGを取得できません")
-            }
-            jpeg = data
-            orientationOverride = nil
-        }
-        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-              let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
-              width * height >= CaptureResolution.minimum48MPPixels,
-              let orientation = orientationOverride ?? properties[kCGImagePropertyOrientation as String] as? Int,
-              (1...8).contains(orientation) else {
-            throw RecorderError.message("較正用写真が48MPに達しないか、向きが不明です")
-        }
-        var metadata: [String: Any] = [
-            "file": String(format: "rgb_48mp_%04d.jpg", index),
-            "width": width, "height": height,
-            "exif_orientation": orientation,
-            "requested_at_utc": utcString(requestedAt),
-            "source_method": proRAW ? "proraw_derived_jpeg" : "processed_jpeg",
-            "lens_correction": proRAW ? "disabled" : "system_processed",
-            "camera_device_type": AVCaptureDevice.DeviceType.builtInWideAngleCamera.rawValue,
-            "device_model": deviceModelIdentifier(), "ios_version": UIDevice.current.systemVersion,
-            "coordinate_system": "encoded_jpeg_raster"
-        ]
-        if let capturedHostTime { metadata["captured_host_time_seconds"] = capturedHostTime }
-        if let zoomFactor { metadata["zoom_factor_at_request"] = zoomFactor }
-        if let lensPosition { metadata["lens_position_at_request"] = Double(lensPosition) }
-        try writeCalibrationPair(jpeg, metadata: metadata, folderName: folderName)
-    }
-
-    private func writeCalibrationPair(_ jpeg: Data, metadata: [String: Any], folderName: String) throws {
-        let folder = documents().appendingPathComponent("Calibration/\(folderName)", isDirectory: true)
-        guard let imageName = metadata["file"] as? String else {
-            throw RecorderError.message("較正用写真のファイル名がありません")
-        }
-        let imageURL = folder.appendingPathComponent(imageName)
-        let metadataURL = imageURL.deletingPathExtension().appendingPathExtension("json")
-        try jpeg.write(to: imageURL, options: .atomic)
-        do { try writeJSON(metadata, at: metadataURL) }
-        catch { try? FileManager.default.removeItem(at: imageURL); throw error }
-    }
-
-    private func documents() -> URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
-}
-
-private func utcString(_ date: Date) -> String {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    formatter.timeZone = TimeZone(secondsFromGMT: 0)
-    return formatter.string(from: date)
-}
-
-private func localFolderString(_ date: Date) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.calendar = Calendar(identifier: .gregorian)
-    formatter.timeZone = .current
-    formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-    return formatter.string(from: date)
-}
-
-private func writeJSON(_ object: [String: Any], at url: URL) throws {
-    let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
-    try data.write(to: url, options: .atomic)
-}
-
-private func deviceModelIdentifier() -> String {
-    var info = utsname()
-    uname(&info)
-    let count = MemoryLayout.size(ofValue: info.machine)
-    return withUnsafePointer(to: &info.machine) {
-        $0.withMemoryRebound(to: CChar.self, capacity: count) {
-            String(cString: $0)
-        }
     }
 }

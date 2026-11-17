@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 import AVFoundation
 
 // Calibration session lifecycle and archive retry. Called on the capture queue after UI entry.
@@ -62,7 +62,7 @@ extension RGBDRecorder {
                     self.previewGeneration += 1
                     self.depthQueue.async { self.depthPreviewEnabled = false }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                            self.calibrationResolution = 48
+                        self.calibrationResolution = 48
                         self.calibrationMode = true
                         self.status = "48MP較正モード: ボードの位置・傾きを変えて撮影"
                         self.busy = false
