@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import CoreImage
 import UIKit
 
 /// Pixel size of the encoded JPEG raster and its Exif orientation (nil when absent or outside 1...8).
@@ -18,6 +19,45 @@ func jpegInfo(_ data: Data) -> JPEGInfo? {
         (1...8).contains($0) ? $0 : nil
     }
     return JPEGInfo(width: width, height: height, orientation: orientation)
+}
+
+/// Bakes the photo's Exif orientation into its pixels so the saved JPEG needs no display rotation.
+func orientedJPEG(_ data: Data, orientation: Int) throws -> Data {
+    guard let exifOrientation = CGImagePropertyOrientation(rawValue: UInt32(orientation)) else {
+        throw RecorderError.message("JPEGのExif向きが不正です")
+    }
+    if orientation == 1 { return data }
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let raster = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        throw RecorderError.message("JPEGの画素を読み取れません")
+    }
+    let image = CIImage(cgImage: raster).oriented(exifOrientation)
+    let context = CIContext(options: [.cacheIntermediates: false])
+    guard let rotated = context.createCGImage(image, from: image.extent),
+          let result = CFDataCreateMutable(nil, 0),
+          let destination = CGImageDestinationCreateWithData(result, "public.jpeg" as CFString, 1, nil) else {
+        throw RecorderError.message("向き補正後のJPEGを作成できません")
+    }
+    var properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] ?? [:]
+    properties[kCGImagePropertyOrientation as String] = 1
+    properties[kCGImagePropertyPixelWidth as String] = rotated.width
+    properties[kCGImagePropertyPixelHeight as String] = rotated.height
+    var tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
+    tiff[kCGImagePropertyTIFFOrientation as String] = 1
+    properties[kCGImagePropertyTIFFDictionary as String] = tiff
+    var exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+    exif[kCGImagePropertyExifPixelXDimension as String] = rotated.width
+    exif[kCGImagePropertyExifPixelYDimension as String] = rotated.height
+    properties[kCGImagePropertyExifDictionary as String] = exif
+    properties[kCGImageDestinationLossyCompressionQuality as String] = 1.0
+    CGImageDestinationAddImage(destination, rotated, properties as CFDictionary)
+    guard CGImageDestinationFinalize(destination),
+          let info = jpegInfo(result as Data), info.orientation == 1,
+          info.width == ((5...8).contains(orientation) ? raster.height : raster.width),
+          info.height == ((5...8).contains(orientation) ? raster.width : raster.height) else {
+        throw RecorderError.message("向き補正後のJPEGを検証できません")
+    }
+    return result as Data
 }
 
 extension CaptureStore {

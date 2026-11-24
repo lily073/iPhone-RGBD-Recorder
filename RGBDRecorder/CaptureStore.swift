@@ -9,31 +9,46 @@ final class CaptureStore {
               deferZIP: Bool = false) throws -> String? {
         guard let jpeg = photo.fileDataRepresentation(), let info = jpegInfo(jpeg),
               let orientation = info.orientation else { throw RecorderError.message("JPEGまたはExif向きを読み取れません") }
-        let rgbWidth = info.width, rgbHeight = info.height
+        let savedJPEG = try orientedJPEG(jpeg, orientation: orientation)
+        guard let savedInfo = jpegInfo(savedJPEG), savedInfo.orientation == 1 else {
+            throw RecorderError.message("保存用RGB画像の向きを確認できません")
+        }
+        let rgbWidth = savedInfo.width, rgbHeight = savedInfo.height
         let processed = try processDepth(photo: photo, orientation: orientation)
+        guard info.width * processed.nativeHeight == info.height * processed.nativeWidth,
+              rgbWidth * processed.height == rgbHeight * processed.width else {
+            throw RecorderError.message("RGBとDepthの画像寸法が対応しません")
+        }
         let captures = documents().appendingPathComponent("Captures", isDirectory: true)
         try FileManager.default.createDirectory(at: captures, withIntermediateDirectories: true)
         let staging = captures.appendingPathComponent(".pending-\(context.id)", isDirectory: true)
         let complete = captures.appendingPathComponent(context.folderName, isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: staging) }
-        try jpeg.write(to: staging.appendingPathComponent("rgb.jpg"), options: .atomic)
+        try savedJPEG.write(to: staging.appendingPathComponent("rgb.jpg"), options: .atomic)
         try processed.hdis.write(to: staging.appendingPathComponent("depth_hdis.bin"), options: .atomic)
         try processed.hdep.write(to: staging.appendingPathComponent("depth_hdep.bin"), options: .atomic)
         try processed.png.write(to: staging.appendingPathComponent("depth.png"), options: .atomic)
-        try writeJSON(["schema_version": 2, "capture_id": context.id,
+        var nativeCalibration = processed.nativeCalibrationJSON
+        nativeCalibration["coordinate_system"] = "sensor_native_raster_unrotated"
+        nativeCalibration.removeValue(forKey: "reference_image")
+        var orientedCalibration = processed.pngCalibrationJSON
+        orientedCalibration["applies_to"] = ["rgb.jpg", "depth.png"]
+        orientedCalibration["reference_image"] = "rgb.jpg"
+        try writeJSON(["schema_version": 3, "capture_id": context.id,
                        "source": "AVDepthData.cameraCalibrationData",
-                       "unrotated": processed.nativeCalibrationJSON,
-                       "exif_oriented": processed.pngCalibrationJSON],
+                       "unrotated": nativeCalibration,
+                       "exif_oriented": orientedCalibration],
                       at: staging.appendingPathComponent("depth_calibration.json"))
         let accuracy = processed.rawDepth.depthDataAccuracy == .absolute ? "absolute" : "relative"
         var primary: [String: Any] = [
             "camera_device_type": AVCaptureDevice.DeviceType.builtInLiDARDepthCamera.rawValue,
             "requested_at_utc": utcString(context.date),
             "rgb": ["file": "rgb.jpg", "width": rgbWidth, "height": rgbHeight,
-                    "exif_orientation": orientation, "applied_exif_orientation": 1,
-                    "coordinate_system": "encoded_jpeg_raster", "lens_correction": "system_processed",
-                    "calibration_file": "depth_calibration.json", "calibration_section": "unrotated"],
+                    "exif_orientation": 1, "source_exif_orientation": orientation,
+                    "applied_exif_orientation": orientation,
+                    "coordinate_system": "exif_oriented_raster", "lens_correction": "system_processed",
+                    "calibration_file": "depth_calibration.json", "calibration_section": "exif_oriented"],
             "depth": [
                 "requested_format": selectedDepthFormat.map(fourCC) ?? "unknown",
                 "active_format_at_capture": context.activeDepthFormatFourCC,
@@ -60,7 +75,7 @@ final class CaptureStore {
         if let capturedHostTime { primary["captured_host_time_seconds"] = capturedHostTime }
         if let lensPosition = context.lensPositionAtRequest { primary["lens_position_at_request"] = Double(lensPosition) }
         let metadata: [String: Any] = [
-            "schema_version": 2, "capture_id": context.id, "capture_folder": context.folderName,
+            "schema_version": 3, "capture_id": context.id, "capture_folder": context.folderName,
             "device": ["model": deviceModelIdentifier(), "ios_version": UIDevice.current.systemVersion],
             "primary_capture": primary,
             "validation_status": ["intrinsics_on_rgb_jpeg": "unverified",

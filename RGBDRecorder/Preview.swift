@@ -12,6 +12,15 @@ extension RGBDRecorder {
             if let camera = calibrationPreviewCamera {
                 let coordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: layer)
                 calibrationRotationCoordinator = coordinator
+                calibrationCaptureRotationObservation = coordinator.observe(
+                    \.videoRotationAngleForHorizonLevelCapture, options: [.initial, .new]
+                ) { [weak self] coordinator, _ in
+                    let angle = Double(coordinator.videoRotationAngleForHorizonLevelCapture)
+                    DispatchQueue.main.async {
+                        guard let self, self.calibrationMode, self.calibrationResolution == 48 else { return }
+                        self.captureOrientationAngle = angle
+                    }
+                }
                 calibrationRotationObservation = coordinator.observe(
                     \.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]
                 ) { [weak layer] coordinator, _ in
@@ -32,6 +41,7 @@ extension RGBDRecorder {
         guard let camera = captureDevice else { return }
         DispatchQueue.main.async { [self] in
             guard let layer = self.previewLayer else { return }
+            self.restoreCaptureOrientationIndicator()
             let coordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: layer)
             self.previewRotationCoordinator = coordinator
             self.previewRotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) { [weak self, weak layer] coordinator, _ in

@@ -41,6 +41,7 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     @Published var zipRetryFolder: String?
     @Published var calibrationZIPRetryFolder: String?
     @Published var showingDepth = false
+    @Published var captureOrientationAngle: Double?
     @Published var depthPreviewImage: CGImage?
     @Published var depthPreviewMessage = "Depth信号を待っています"
 
@@ -68,8 +69,10 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     var previewRotationObservation: NSKeyValueObservation?
     var calibrationRotationCoordinator: AVCaptureDevice.RotationCoordinator?
     var calibrationRotationObservation: NSKeyValueObservation?
+    var calibrationCaptureRotationObservation: NSKeyValueObservation?
     var captureDevice: AVCaptureDevice?
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var captureRotationObservation: NSKeyValueObservation?
     private var selectedDepthFormat: OSType?
     var context: CaptureContext?
     let store = CaptureStore()
@@ -140,6 +143,15 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
             session.commitConfiguration(); configurationOpen = false
             DispatchQueue.main.async { self.hasDepthOutput = configuredDepthOutput }
             rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: nil)
+            captureRotationObservation = rotationCoordinator?.observe(
+                \.videoRotationAngleForHorizonLevelCapture, options: [.initial, .new]
+            ) { [weak self] coordinator, _ in
+                let angle = Double(coordinator.videoRotationAngleForHorizonLevelCapture)
+                DispatchQueue.main.async {
+                    guard let self, !self.calibrationMode || self.calibrationResolution != 48 else { return }
+                    self.captureOrientationAngle = angle
+                }
+            }
             configurePreviewRotation()
             session.startRunning()
             motion.start()
@@ -166,6 +178,11 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
             if configurationOpen { session.commitConfiguration() }
             show("初期化失敗: \(error.localizedDescription)")
         }
+    }
+
+    func restoreCaptureOrientationIndicator() {
+        guard let rotationCoordinator else { return }
+        captureOrientationAngle = Double(rotationCoordinator.videoRotationAngleForHorizonLevelCapture)
     }
 
     func capture(includeHighResolution: Bool = false) {

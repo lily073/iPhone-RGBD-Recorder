@@ -18,6 +18,38 @@ private final class PreviewView: UIView {
     var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
 }
 
+private struct CaptureOrientationBadge: View {
+    let captureAngle: Double
+
+    private var quarterTurn: Int {
+        ((Int((captureAngle / 90).rounded()) % 4) + 4) % 4
+    }
+
+    private var isPortrait: Bool { quarterTurn % 2 == 1 }
+
+    private var spokenOrientation: String {
+        switch quarterTurn {
+        case 0: "横向き、端末の右側が上"
+        case 1: "縦向き"
+        case 2: "横向き、端末の左側が上"
+        default: "逆さ縦向き"
+        }
+    }
+
+    var body: some View {
+        // On this back camera, capture angle 0 is the native landscape raster (right edge up).
+        // A 90-degree capture angle is the upright portrait position of the fixed portrait UI.
+        Text(isPortrait ? "縦" : "横")
+            .font(.headline.bold())
+            .rotationEffect(.degrees(90 - Double(quarterTurn * 90)))
+            .frame(width: 40, height: 40)
+            .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(.white)
+            .accessibilityLabel(spokenOrientation)
+            .allowsHitTesting(false)
+    }
+}
+
 @main struct RGBDRecorderApp: App {
     @StateObject private var camera = RGBDRecorder()
     @State private var includeHighResolution = false
@@ -59,6 +91,12 @@ private final class PreviewView: UIView {
                                 .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
                                 .foregroundStyle(.white)
                                 .padding(8)
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            if camera.ready, let angle = camera.captureOrientationAngle {
+                                CaptureOrientationBadge(captureAngle: angle)
+                                    .padding(8)
+                            }
                         }
                         .contentShape(Rectangle())
                         .onTapGesture { if !camera.calibrationMode { camera.togglePreview() } }

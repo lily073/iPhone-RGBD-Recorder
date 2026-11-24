@@ -19,7 +19,7 @@
 
 | ファイル | 内容 | 座標系 |
 | --- | --- | --- |
-| `rgb.jpg` | 写真出力の元JPEGバイト列（4032×3024） | 未回転の符号化ラスター＋Exif向き |
+| `rgb.jpg` | 写真出力のJPEGをExif向きに従って回転した12MP JPEG | `depth.png`と同じ向きの実画素。Exif Orientationは1 |
 | `depth_hdis.bin` | 受信したFloat16視差（1/m） | 未回転（`unrotated`） |
 | `depth_hdep.bin` | AVFoundationで変換したFloat16距離（m） | 未回転（`unrotated`） |
 | `depth.png` | 16-bitグレースケールの距離（mm、`0`は無効） | Exif向きに回転済み（`exif_oriented`） |
@@ -31,13 +31,13 @@
 
 ### 較正（`depth_calibration.json`）
 
-値は `AVDepthData.cameraCalibrationData` から撮影ごとに取得する。AppleはこれをDepthマップが位置合わせされたカメラの較正と定義しており、Kは**Depthが位置合わせされたRGB広角カメラのK**と解釈できる。LiDAR測距素子そのもののKではない。LiDARカメラは構成カメラが1台のため、`AVCapturePhoto.cameraCalibrationData` は取得できない。RGBのKを得る経路はこれだけである。新しい撮影には `schema_version: 2` を記録する。旧データにはこのキーがなく、`native` / `png_oriented` 節を持つ。
+値は `AVDepthData.cameraCalibrationData` から撮影ごとに取得する。AppleはこれをDepthマップが位置合わせされたカメラの較正と定義しており、Kは**Depthが位置合わせされたRGB広角カメラのK**と解釈できる。LiDAR測距素子そのもののKではない。LiDARカメラは構成カメラが1台のため、`AVCapturePhoto.cameraCalibrationData` は取得できない。RGBのKを得る経路はこれだけである。新しい撮影には `schema_version: 3` を記録する。v2の撮影は未回転JPEGを保存し、v1にはこのキーがなく、`native` / `png_oriented` 節を持つ。
 
 - トップレベル：`schema_version`、`capture_id`、`source`
-- `unrotated` 節（未回転の較正）と `exif_oriented` 節（`depth.png` 用）
+- `unrotated` 節（`.bin`用）と `exif_oriented` 節（`rgb.jpg`と`depth.png`用）
   - `applies_to`
-  - `coordinate_system`：それぞれ `encoded_jpeg_raster_unrotated` と `exif_oriented_raster`
-  - `unrotated.reference_image: "rgb.jpg"`：Kの画素単位の基準画像を示す。保存JPEGへの適用精度の確認を意味しない。`applies_to` は対応するDepthファイルだけを列挙する
+  - `coordinate_system`：それぞれ `sensor_native_raster_unrotated` と `exif_oriented_raster`
+  - `exif_oriented.reference_image: "rgb.jpg"`：回転後Kの基準画像を示す。保存JPEGへの適用精度の確認を意味しない
   - `exif_oriented.derived_by: "AVDepthData.applyingExifOrientation"`
   - `intrinsic_matrix_column_major`：`[fx,0,0, 0,fy,0, cx,cy,1]`。数学表記では `[[fx,0,cx],[0,fy,cy],[0,0,1]]`
   - `intrinsic_matrix_reference_dimensions`：Kの画素単位の基準寸法（`unrotated` は4032×3024）
@@ -52,7 +52,7 @@
   - Exif 6：基準寸法は H×W。`fx' = fy`、`fy' = fx`、`cx' = H - cy`、`cy' = cx`（歪み中心も同じ式）
   - 検証器はExif 1・3・6でこの対応を照合する。Exif 8など他の向きは実機未確認のため照合しない。
 - Depth画素で使う場合はKを `depth幅 / 4032`（= `depth高さ / 3024`）倍する。
-- 未回転の `rgb.jpg` と `.bin` には `unrotated` のKを参照する。MATLABの `imread` はExif向きを適用しない。ただしKを保存JPEGに適用した精度は未検証。
+- `rgb.jpg` と `depth.png` には `exif_oriented`、未回転の`.bin`には `unrotated` のKを参照する。保存JPEGにKを適用した精度は未検証。
 - Depthマップはレンズ歪みを含むRGB画像に合わせて作られている。厳密な3D投影には歪みLUTの補正が必要である。
 - JPEGとDepthの画素対応精度と、Kを保存JPEGへ適用したときの精度は実測で未検証（`capture.json` の `validation_status` に別々に記録）。
 
@@ -60,10 +60,10 @@
 
 | キー | 内容 |
 | --- | --- |
-| `schema_version`、`capture_id`、`capture_folder` | 形式番号2、撮影ID（UUID）、フォルダ名 |
+| `schema_version`、`capture_id`、`capture_folder` | 形式番号3、撮影ID（UUID）、フォルダ名 |
 | `device` | `model`、`ios_version` |
 | `primary_capture` | 12MP RGB＋Depthの撮影。`requested_at_utc`、`camera_device_type`、`gravity`、取得できた場合の `captured_host_time_seconds` と `lens_position_at_request` |
-| `primary_capture.rgb` | `file`、`width`、`height`、`exif_orientation`、`applied_exif_orientation`、`coordinate_system`、`lens_correction`、`calibration_file`、`calibration_section`。処理済みJPEGはセンサー向きの横長ラスターのまま保存されるため、`applied_exif_orientation` は `1` |
+| `primary_capture.rgb` | `file`、`width`、`height`、`exif_orientation: 1`、`source_exif_orientation`、`applied_exif_orientation`、`coordinate_system: "exif_oriented_raster"`、`lens_correction`、`calibration_file`、`calibration_section: "exif_oriented"`。`applied_exif_orientation`には元JPEGから実画素へ適用した向きを記録 |
 | `primary_capture.depth` | `requested_format`、`active_format_at_capture`、`delivered_format`、`accuracy`、`filtered`、`calibration_file`。受信したDepth全体の属性 |
 | `primary_capture.depth.disparity`、`metric_depth` | 各ファイルの `file`、寸法、`coordinate_system`、`calibration_section`、`format`（`fourcc`、`unit`、`sample_type`、`byte_order`、`row_layout`）。`metric_depth.derived_from: "disparity"` |
 | `primary_capture.depth.png` | `file`、寸法、`coordinate_system`、`calibration_section`、`derived_from: "metric_depth"`、`applied_exif_orientation`、`format`（`encoding`、`unit`、`invalid_value`）、`zero_pixel_counts`（`invalid_metric_depth`、`out_of_mm_range`） |
@@ -71,7 +71,7 @@
 | `followup_capture.rgb` | JPEGのファイル名・実寸法・Exif向き・撮影方式・レンズ補正。ProRAW現像では `applied_exif_orientation` にDNGから読み取って現像時に適用した向きを記録。処理済みJPEGでは `1` |
 | `validation_status` | Kの保存JPEGへの適用精度（`intrinsics_on_rgb_jpeg`）とRGB・Depth画素対応（`rgb_depth_pixel_alignment`）は `unverified`。重力のカメラ座標と保存ラスターの対応（`gravity_camera_frame_alignment`）は `verified_exif_1_3_6`。48MP追加時は別撮影との対応（`followup_rgb_depth_alignment: "unverified_separate_capture"`）も記録 |
 
-`applied_exif_orientation` は、AVFoundationが出力したラスター（ProRAWではDNGのラスター）に対して、保存ラスターへ焼き込まれた回転を表す。処理済みJPEGは、縦持ち・横持ち（左右）・天井向きのいずれでもExif向きだけで回転を表し、画素はセンサー向きのまま保存されることを実機で確認したため `1` を記録する。2026-11-17の実機確認前に保存したv2データには `null` が記録されており、意味は `1` と同じである。
+`applied_exif_orientation` は、AVFoundationが出力したラスター（ProRAWではDNGのラスター）に対して、保存ラスターへ焼き込まれた回転を表す。v3の12MP RGBでは元JPEGの向きと同じ値を記録し、保存JPEGのExif Orientationを1にする。向き1の元JPEGだけは再エンコードせずに保存する。向き1以外のRGBは再エンコードされる。v2の12MP JPEGはセンサー向きのままで、`applied_exif_orientation: 1`（初期データでは`null`）を記録していた。
 
 48MP画像は12MP＋Depthセットの保存後に別撮影する。`requested_at_utc`は各写真の**要求時刻**である。`captured_host_time_seconds`は写真のタイムスタンプから求めたホスト時計の値で、UTCとして解釈しない。両写真の差を`seconds_after_primary_capture`に記録する。端末や被写体の動きにより、12MP画像・Depthと視点や構図が変わり得る。48MP用K・歪みLUTは取得していない。旧形式の `capture.json` には `schema_version` がなく、トップレベルに `rgb`、`depth_hdis`、`depth_hdep`、`depth`、オプションの `rgb_48mp` を持つ。検証器は両形式を受け付ける。
 
@@ -83,10 +83,10 @@ IMU（CoreMotionの `CMDeviceMotion.gravity`）を100 Hzで記録し、写真の
 | --- | --- |
 | `available` | 取得できたか。`false` の場合は `reason` に理由を記録する |
 | `device_frame` | 端末座標系：+xが右端、+yが上端、+zが画面から手前（縦持ちで画面を見た向き） |
-| `camera_frame` | 背面カメラのセンサー向きラスター座標系：+xが右（列方向）、+yが下（行方向）、+zが光軸の前方。`unrotated` 較正・未回転の `rgb.jpg`・`depth_*.bin` と同じ座標系で、Exif向きに依存しない。各画像の画素へは `applied_exif_orientation` で対応づける |
+| `camera_frame` | 背面カメラのセンサー向きラスター座標系：+xが右（列方向）、+yが下（行方向）、+zが光軸の前方。`unrotated` 較正・未回転の `depth_*.bin` と同じ座標系で、Exif向きに依存しない。v3の`rgb.jpg`と`depth.png`の画素へは `applied_exif_orientation` で対応づける |
 | `sample_offset_seconds` | 採用したサンプルの時刻から写真の時刻を引いた差（±0.1秒以内のみ採用） |
 
-`camera_frame = (-device.y, -device.x, -device.z)` は、端末筐体とセンサーの取り付けで決まる固定の対応である（縦持ちJPEGのExif向き6から導いた）。取得値の `device_frame` とサンプル時刻差も保持する。光軸と真上のなす角は `acos(-camera_frame.z)` で求められる。光軸が鉛直に近いとExif向きは直前の持ち方を引き継ぐ（天井向きでもExif 6だった）が、`camera_frame` はExifに依存しないため有効である。解析では「未回転ラスター＋`unrotated` のK＋`camera_frame`」を基準系にする。
+`camera_frame = (-device.y, -device.x, -device.z)` は、端末筐体とセンサーの取り付けで決まる固定の対応である（縦持ちJPEGのExif向き6から導いた）。取得値の `device_frame` とサンプル時刻差も保持する。光軸と真上のなす角は `acos(-camera_frame.z)` で求められる。光軸が鉛直に近いとExif向きは直前の持ち方を引き継ぐ（天井向きでもExif 6だった）が、`camera_frame` はExifに依存しないため有効である。`.bin`による解析では「未回転ラスター＋`unrotated` のK＋`camera_frame`」を基準系にする。v3の回転後JPEG・PNGと組み合わせる場合は画像面内の重力成分にも同じ向き変換を適用する。
 
 2026-11-17の実機確認（`validation_status.gravity_camera_frame_alignment: "verified_exif_1_3_6"`）では、Exifを適用しない画像でシーンの下が `(camera_frame.x, camera_frame.y)` の向きになることを確かめた。
 
@@ -154,7 +154,7 @@ ZIPは元ファイルを1 MBずつ読み、同じ保存先の`.pending-zip-<UUID
 
 ## 旧形式との互換
 
-- `schema_version` がない通常撮影をv1として扱う。v1の`capture.json`はトップレベルに`rgb`、`depth_hdis`、`depth_hdep`、`depth`、任意の`rgb_48mp`を持ち、`depth_calibration.json`は`native` / `png_oriented`節を持つ。v2は`primary_capture` / 任意の`followup_capture`、`unrotated` / `exif_oriented`節を使う。検証器は両方を受け入れる。
+- `schema_version` がない通常撮影をv1として扱う。v1の`capture.json`はトップレベルに`rgb`、`depth_hdis`、`depth_hdep`、`depth`、任意の`rgb_48mp`を持ち、`depth_calibration.json`は`native` / `png_oriented`節を持つ。v2は未回転の12MP JPEG、v3は回転後の12MP JPEGを保存する。v2・v3とも`primary_capture` / 任意の`followup_capture`、`unrotated` / `exif_oriented`節を使う。検証器は全形式を受け入れる。
 - 旧版の撮影フォルダ（日時のみのフォルダ名）は移動・改名しない。検証器も受け入れる。旧形式の較正フォルダも、画像名と対応するJSONが揃っていれば再作成の候補になる。
 - 重力記録を追加する前の撮影には `gravity` がない。
 - `rgb.lens_correction`と`rgb.lens_position_at_request`を追加する前の撮影には、これらのキーがない。

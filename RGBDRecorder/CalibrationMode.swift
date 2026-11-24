@@ -122,6 +122,7 @@ extension RGBDRecorder {
             self.calibrationFolder = nil
             DispatchQueue.main.async {
                 self.calibrationRotationObservation = nil
+                self.calibrationCaptureRotationObservation = nil
                 self.calibrationRotationCoordinator = nil
                 self.calibrationPreviewSession = nil
                 self.calibrationPreviewCamera = nil

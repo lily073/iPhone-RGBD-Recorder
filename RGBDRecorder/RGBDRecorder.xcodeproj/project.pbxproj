@@ -12,10 +12,10 @@
 		A021 /* CaptureStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A020 /* CaptureStore.swift */; };
 		A023 /* DepthEncoding.swift in Sources */ = {isa = PBXBuildFile; fileRef = A022 /* DepthEncoding.swift */; };
 		A025 /* RGBDRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A024 /* RGBDRecorder.swift */; };
-		A031 /* HighResolutionCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A030 /* HighResolutionCapture.swift */; };
-		A033 /* CalibrationMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = A032 /* CalibrationMode.swift */; };
 		A027 /* Preview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A026 /* Preview.swift */; };
 		A029 /* MotionRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A028 /* MotionRecorder.swift */; };
+		A031 /* HighResolutionCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A030 /* HighResolutionCapture.swift */; };
+		A033 /* CalibrationMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = A032 /* CalibrationMode.swift */; };
 		A035 /* CalibrationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A034 /* CalibrationStore.swift */; };
 		A037 /* ProRAWConversion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A036 /* ProRAWConversion.swift */; };
 		A039 /* StoreSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A038 /* StoreSupport.swift */; };
@@ -29,10 +29,10 @@
 		A020 /* CaptureStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureStore.swift; sourceTree = "<group>"; };
 		A022 /* DepthEncoding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepthEncoding.swift; sourceTree = "<group>"; };
 		A024 /* RGBDRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RGBDRecorder.swift; sourceTree = "<group>"; };
-		A030 /* HighResolutionCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HighResolutionCapture.swift; sourceTree = "<group>"; };
-		A032 /* CalibrationMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalibrationMode.swift; sourceTree = "<group>"; };
 		A026 /* Preview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Preview.swift; sourceTree = "<group>"; };
 		A028 /* MotionRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionRecorder.swift; sourceTree = "<group>"; };
+		A030 /* HighResolutionCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HighResolutionCapture.swift; sourceTree = "<group>"; };
+		A032 /* CalibrationMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalibrationMode.swift; sourceTree = "<group>"; };
 		A034 /* CalibrationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalibrationStore.swift; sourceTree = "<group>"; };
 		A036 /* ProRAWConversion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProRAWConversion.swift; sourceTree = "<group>"; };
 		A038 /* StoreSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreSupport.swift; sourceTree = "<group>"; };
