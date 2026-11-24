@@ -80,6 +80,25 @@ def oriented_xy(x, y, width, height, orientation):
 # Processed JPEGs keep the sensor-native raster. Early v2 captures on 2026-11-17 recorded
 # null before device checks confirmed this; later captures record 1.
 PROCESSED_APPLIED_ORIENTATIONS = (None, 1)
+# Back-camera capture rotation angle -> Exif orientation of the photo it produces.
+ROTATION_ANGLE_EXIF = {0: 1, 90: 6, 180: 3, 270: 8}
+ORIENTATION_LOCK_ANGLES = {"landscape": 0, "portrait": 90}
+
+
+def check_orientation_lock(record, source_orientation):
+    """Checks orientation_lock and capture_rotation_angle_degrees (absent in early v3 data)."""
+    if "orientation_lock" not in record:
+        assert "capture_rotation_angle_degrees" not in record
+        return
+    lock = record["orientation_lock"]
+    assert lock in ("landscape", "portrait", "auto"), lock
+    if "capture_rotation_angle_degrees" not in record:
+        return
+    angle = record["capture_rotation_angle_degrees"]
+    assert angle in ROTATION_ANGLE_EXIF, angle
+    assert ROTATION_ANGLE_EXIF[angle] == source_orientation, (angle, source_orientation)
+    if lock in ORIENTATION_LOCK_ANGLES:
+        assert angle == ORIENTATION_LOCK_ANGLES[lock], (lock, angle)
 GRAVITY_ALIGNMENT_STATUSES = ("unverified", "verified_exif_1_3_6")
 
 
@@ -346,6 +365,10 @@ def verify_versioned(read, names, folder_name, manifest):
         (rgb["width"], rgb["height"]), rgb["exif_orientation"])
     if "lens_position_at_request" in primary:
         check_lens_position(primary["lens_position_at_request"])
+    if oriented_rgb:
+        check_orientation_lock(primary, orientation)
+    else:
+        assert "orientation_lock" not in primary
     assert depth["requested_format"] in ("hdep", "unknown")
     assert depth["active_format_at_capture"] in ("hdep", "unknown")
     assert depth["delivered_format"] == "hdis"
@@ -444,7 +467,13 @@ def verify_versioned(read, names, folder_name, manifest):
         assert high["source_method"] in ("processed_jpeg", "proraw_derived_jpeg")
         assert high["lens_correction"] == ("disabled" if high["source_method"] == "proraw_derived_jpeg"
                                             else "system_processed")
-        if high["source_method"] == "processed_jpeg":
+        rotated_processed = oriented_rgb and "orientation_lock" in followup
+        if high["source_method"] == "processed_jpeg" and rotated_processed:
+            # v3 with orientation lock: the Exif orientation is baked into the pixels like rgb.jpg.
+            assert high["exif_orientation"] == 1
+            assert high["applied_exif_orientation"] in range(1, 9)
+            assert (high["height"] > high["width"]) == (high["applied_exif_orientation"] >= 5)
+        elif high["source_method"] == "processed_jpeg":
             assert high["applied_exif_orientation"] in PROCESSED_APPLIED_ORIENTATIONS
             assert high["exif_orientation"] in range(1, 9)
             assert high["width"] > high["height"], "rgb_48mp.jpg raster is not sensor-native"
@@ -464,6 +493,14 @@ def verify_versioned(read, names, folder_name, manifest):
                                 followup["captured_host_time_seconds"] - primary["captured_host_time_seconds"],
                                 abs_tol=0.001)
             assert followup["seconds_after_primary_capture"] > 0
+        if rotated_processed or high["source_method"] == "proraw_derived_jpeg":
+            source = high["applied_exif_orientation"]
+        else:
+            source = high["exif_orientation"]
+        if oriented_rgb:
+            check_orientation_lock(followup, source)
+        else:
+            assert "orientation_lock" not in followup
         check_gravity({"gravity": followup["gravity"]})
         assert validation["followup_rgb_depth_alignment"] == "unverified_separate_capture"
     else:

@@ -13,6 +13,8 @@ struct HighResolutionContext {
     var requestedAt: Date
     let requestedDimensions: CMVideoDimensions
     var mode: Mode = .processed
+    var orientationLock: OrientationLock = .auto
+    var captureRotationAngle: Double? = nil
     var photo: AVCapturePhoto?
     var processingError: Error?
     var zoomFactorAtRequest: Double? = nil
@@ -49,7 +51,8 @@ extension RGBDRecorder {
                                                                            baseZIPError: baseZIPError),
                                                           requestID: 0, requestedAt: Date(),
                                                           requestedDimensions: dimensions,
-                                                          mode: proRAW ? .proRAW : .processed)
+                                                          mode: proRAW ? .proRAW : .processed,
+                                                          orientationLock: capture.orientationLock)
             // The newly started wide-camera pipeline can initially deliver a 12MP RAW frame.
             // Allow it to settle before preparing and requesting the 48MP photo.
             queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
@@ -114,8 +117,9 @@ extension RGBDRecorder {
             throw RecorderError.message("48MP撮影セッションがありません")
         }
         let connection = highOutput.connection(with: .video)!
-        let angle = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: nil)
-            .videoRotationAngleForHorizonLevelCapture
+        let angle = context.orientationLock.fixedAngle ??
+            AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: nil)
+                .videoRotationAngleForHorizonLevelCapture
         guard connection.isVideoRotationAngleSupported(angle) else {
             throw RecorderError.message("48MP撮影向き\(angle)°に対応していません")
         }
@@ -135,6 +139,7 @@ extension RGBDRecorder {
         settings.maxPhotoDimensions = context.requestedDimensions
         settings.photoQualityPrioritization = .quality
         context.requestID = settings.uniqueID
+        context.captureRotationAngle = Double(angle)
         context.photo = nil
         context.processingError = nil
         highResolutionContext = context
@@ -217,6 +222,8 @@ extension RGBDRecorder {
                                                requestedAt: context.requestedAt,
                                                capturedHostTime: hostTime,
                                                gravity: highResolutionGravity(atHostTime: hostTime),
+                                               orientationLock: context.orientationLock,
+                                               captureRotationAngle: context.captureRotationAngle,
                                                zoomFactor: context.zoomFactorAtRequest,
                                                lensPosition: context.lensPositionAtRequest)
             } else {
@@ -225,6 +232,8 @@ extension RGBDRecorder {
                                                requestedAt: context.requestedAt,
                                                capturedHostTime: hostTime,
                                                gravity: highResolutionGravity(atHostTime: hostTime),
+                                               orientationLock: context.orientationLock,
+                                               captureRotationAngle: context.captureRotationAngle,
                                                zoomFactor: context.zoomFactorAtRequest,
                                                lensPosition: context.lensPositionAtRequest)
             }

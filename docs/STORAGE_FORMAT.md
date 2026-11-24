@@ -25,7 +25,7 @@
 | `depth.png` | 16-bitグレースケールの距離（mm、`0`は無効） | Exif向きに回転済み（`exif_oriented`） |
 | `depth_calibration.json` | カメラ較正（K、歪みLUT） | `unrotated` と `exif_oriented` の2節 |
 | `capture.json` | 撮影条件、寸法、形式、重力方向 | — |
-| `rgb_48mp.jpg`（オプション） | 後追いの広角カメラJPEG（実画素数45MP以上）。Apple ProRAW対応端末ではProRAWを優先してCore ImageでRGB JPEGに変換し、非対応端末では通常JPEGを試す | JPEG方式は未回転ラスター＋Exif向き。ProRAW変換方式は回転済みラスター（向き1） |
+| `rgb_48mp.jpg`（オプション） | 後追いの広角カメラJPEG（実画素数45MP以上）。Apple ProRAW対応端末ではProRAWを優先してCore ImageでRGB JPEGに変換し、非対応端末では通常JPEGを試す | 回転済みラスター（Exif Orientationは1）。JPEG方式は`rgb.jpg`と同じくExif向きを画素へ焼き込み、ProRAW変換方式は現像時に回転する。向きロック導入前のv3・v2のJPEG方式は未回転ラスター＋Exif向き |
 
 `.bin` は各行の余白を除いた行優先・リトルエンディアンのFloat16配列で、バイト数は `width * height * 2`。カメラには `hdep` を要求するが、実機の静止画コールバックには `hdis` が届く。受信値をそのまま `depth_hdis.bin` に保存し、`AVDepthData.converting(toDepthDataType:)` で得たメートル値を `depth_hdep.bin` に保存する。`hdis` 以外が届いた場合や変換できない場合は保存失敗とする。`depth.png` は `hdep` をExif回転して整数mmに丸めたもので、元の値を可逆には保持しない。
 
@@ -68,12 +68,23 @@
 | `primary_capture.depth.disparity`、`metric_depth` | 各ファイルの `file`、寸法、`coordinate_system`、`calibration_section`、`format`（`fourcc`、`unit`、`sample_type`、`byte_order`、`row_layout`）。`metric_depth.derived_from: "disparity"` |
 | `primary_capture.depth.png` | `file`、寸法、`coordinate_system`、`calibration_section`、`derived_from: "metric_depth"`、`applied_exif_orientation`、`format`（`encoding`、`unit`、`invalid_value`）、`zero_pixel_counts`（`invalid_metric_depth`、`out_of_mm_range`） |
 | `followup_capture`（オプション） | 別撮影の48MP RGB。要求時刻、カメラ種別、`gravity`、`calibration: "not_captured"`、取得できた場合の撮影時刻・時間差・ズーム・レンズ位置 |
-| `followup_capture.rgb` | JPEGのファイル名・実寸法・Exif向き・撮影方式・レンズ補正。ProRAW現像では `applied_exif_orientation` にDNGから読み取って現像時に適用した向きを記録。処理済みJPEGでは `1` |
+| `followup_capture.rgb` | JPEGのファイル名・実寸法・Exif向き・撮影方式・レンズ補正。`applied_exif_orientation` に保存画素へ焼き込んだ向きを記録（ProRAW現像ではDNGの向き、処理済みJPEGでは元JPEGのExif向き）。向きロック導入前の処理済みJPEGでは `1` |
+| `primary_capture.orientation_lock`、`followup_capture.orientation_lock` | 撮影時の向きロック。`landscape`（横固定）、`portrait`（縦固定）、`auto`（端末の向きに従う）。`capture_rotation_angle_degrees` に撮影接続へ設定した回転角（0→Exif 1、90→Exif 6、180→Exif 3、270→Exif 8）を記録。向きロック導入前のv3データにはない |
 | `validation_status` | Kの保存JPEGへの適用精度（`intrinsics_on_rgb_jpeg`）とRGB・Depth画素対応（`rgb_depth_pixel_alignment`）は `unverified`。重力のカメラ座標と保存ラスターの対応（`gravity_camera_frame_alignment`）は `verified_exif_1_3_6`。48MP追加時は別撮影との対応（`followup_rgb_depth_alignment: "unverified_separate_capture"`）も記録 |
 
-`applied_exif_orientation` は、AVFoundationが出力したラスター（ProRAWではDNGのラスター）に対して、保存ラスターへ焼き込まれた回転を表す。v3の12MP RGBでは元JPEGの向きと同じ値を記録し、保存JPEGのExif Orientationを1にする。向き1の元JPEGだけは再エンコードせずに保存する。向き1以外のRGBは再エンコードされる。v2の12MP JPEGはセンサー向きのままで、`applied_exif_orientation: 1`（初期データでは`null`）を記録していた。
+`applied_exif_orientation` は、AVFoundationが出力したラスター（ProRAWではDNGのラスター）に対して、保存ラスターへ焼き込まれた回転を表す。v3の12MP RGBでは元JPEGの向きと同じ値を記録し、保存JPEGのExif Orientationを1にする。向き1の元JPEGだけは再エンコードせずに保存する。向き1以外のRGBは再エンコードされる。48MP追加撮影の処理済みJPEGも同様に回転する。v2の12MP JPEGはセンサー向きのままで、`applied_exif_orientation: 1`（初期データでは`null`）を記録していた。
 
 48MP画像は12MP＋Depthセットの保存後に別撮影する。`requested_at_utc`は各写真の**要求時刻**である。`captured_host_time_seconds`は写真のタイムスタンプから求めたホスト時計の値で、UTCとして解釈しない。両写真の差を`seconds_after_primary_capture`に記録する。端末や被写体の動きにより、12MP画像・Depthと視点や構図が変わり得る。48MP用K・歪みLUTは取得していない。旧形式の `capture.json` には `schema_version` がなく、トップレベルに `rgb`、`depth_hdis`、`depth_hdep`、`depth`、オプションの `rgb_48mp` を持つ。検証器は両形式を受け付ける。
+
+### 向きロック
+
+画面右下のメニューで保存する向きを選ぶ。既定は「横固定」。
+
+- **横固定**（`landscape`）：撮影回転角を0°に固定する。元JPEGはExif 1となり、全ファイルが再エンコードなしのセンサー向き横長ラスターで保存される。`rgb.jpg`・`depth.png`・`unrotated`/`exif_oriented`のK・`camera_frame`の向きがすべて一致する。
+- **縦固定**（`portrait`）：撮影回転角を90°に固定する。元JPEGはExif 6となり、`rgb.jpg`と処理済み48MP JPEGは縦向きに回転・再エンコードして保存される。
+- **自動**（`auto`）：端末の向き（`RotationCoordinator`）に従う。向きロック導入前と同じ動作。
+
+固定ロックでは端末の持ち方を使わないため、床版下面のように光軸が鉛直に近い撮影でも向きが変わらない。プレビュー右上のバッジは保存される向きを示し、固定ロック中に端末を逆向きに持つと「逆さ」と赤く表示する（そのまま撮ると上下逆さまに保存される）。較正モードでも同じロックを使う。
 
 ### `gravity`
 

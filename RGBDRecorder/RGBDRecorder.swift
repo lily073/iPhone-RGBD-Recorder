@@ -13,6 +13,8 @@ struct CaptureContext {
     let requestID: Int64
     let activeDepthFormatFourCC: String
     let lensPositionAtRequest: Float?
+    let orientationLock: OrientationLock
+    let captureRotationAngle: Double
     let purpose: Purpose
     var photos: [AVCapturePhoto] = []
     var processingError: Error?
@@ -20,6 +22,30 @@ struct CaptureContext {
     var includeHighResolution: Bool {
         if case .normal(let enabled) = purpose { return enabled }
         return false
+    }
+}
+
+/// Which way saved photos are oriented. A fixed lock ignores how the phone is held,
+/// so shots aimed straight up (where the device orientation is unreliable) stay consistent.
+enum OrientationLock: String, CaseIterable {
+    case landscape, portrait, auto
+
+    /// Capture rotation for the back cameras: 0° keeps the sensor's landscape raster (Exif 1),
+    /// 90° is upright portrait (Exif 6). nil follows the device orientation.
+    var fixedAngle: CGFloat? {
+        switch self {
+        case .landscape: 0
+        case .portrait: 90
+        case .auto: nil
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .landscape: "横固定"
+        case .portrait: "縦固定"
+        case .auto: "自動"
+        }
     }
 }
 
@@ -42,6 +68,7 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     @Published var calibrationZIPRetryFolder: String?
     @Published var showingDepth = false
     @Published var captureOrientationAngle: Double?
+    @Published var orientationLock: OrientationLock = .landscape
     @Published var depthPreviewImage: CGImage?
     @Published var depthPreviewMessage = "Depth信号を待っています"
 
@@ -190,6 +217,7 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
         busy = true
         status = calibrationMode ? "較正用12MP撮影中" : "RGB＋Depth撮影中"
         let calibration12 = calibrationMode && calibrationResolution == 12
+        let lock = orientationLock
         queue.async {
             guard self.context == nil, self.highResolutionContext == nil, self.session.isRunning else {
                 self.finish("カメラが準備できていません"); return
@@ -201,7 +229,7 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
                   let connection = self.output.connection(with: .video) else {
                 self.finish("撮影向きを取得できません"); return
             }
-            let angle = coordinator.videoRotationAngleForHorizonLevelCapture
+            let angle = lock.fixedAngle ?? coordinator.videoRotationAngleForHorizonLevelCapture
             guard connection.isVideoRotationAngleSupported(angle) else {
                 self.finish("撮影向き\(angle)°に対応していません"); return
             }
@@ -233,6 +261,8 @@ final class RGBDRecorder: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
                                           date: date, requestID: settings.uniqueID,
                                           activeDepthFormatFourCC: activeDepthFormatFourCC,
                                           lensPositionAtRequest: self.captureDevice?.lensPosition,
+                                          orientationLock: lock,
+                                          captureRotationAngle: Double(angle),
                                           purpose: purpose)
             self.output.capturePhoto(with: settings, delegate: self)
         }

@@ -78,6 +78,7 @@ extension RGBDRecorder {
         guard calibrationMode, !busy else { return }
         busy = true
         status = "較正用48MP撮影中"
+        let lock = orientationLock
         queue.async {
             guard let folder = self.calibrationFolder, self.highResolutionContext == nil,
                   let output = self.highResolutionOutput, self.highResolutionSession?.isRunning == true else {
@@ -92,7 +93,8 @@ extension RGBDRecorder {
                                                                purpose: .calibration(index: self.calibrationCaptureCount + 1),
                                                                requestID: 0, requestedAt: Date(),
                                                                requestedDimensions: dimensions,
-                                                               mode: proRAW ? .proRAW : .processed)
+                                                               mode: proRAW ? .proRAW : .processed,
+                                                               orientationLock: lock)
             do { try self.prepareHighResolutionPhoto() }
             catch { self.finishHighResolutionWithError("較正用48MP撮影失敗: \(error.localizedDescription)") }
         }

@@ -31,9 +31,14 @@ func orientedJPEG(_ data: Data, orientation: Int) throws -> Data {
           let raster = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
         throw RecorderError.message("JPEGの画素を読み取れません")
     }
-    let image = CIImage(cgImage: raster).oriented(exifOrientation)
-    let context = CIContext(options: [.cacheIntermediates: false])
-    guard let rotated = context.createCGImage(image, from: image.extent),
+    // Rotation only: turn off color management so the pixel values and the source color space
+    // (Display P3 on iPhone) pass through unchanged instead of being converted to sRGB.
+    let image = CIImage(cgImage: raster, options: [.colorSpace: NSNull()]).oriented(exifOrientation)
+    let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull(),
+                                      .outputColorSpace: NSNull()])
+    guard let colorSpace = raster.colorSpace,
+          let rotated = context.createCGImage(image, from: image.extent, format: .RGBA8,
+                                              colorSpace: colorSpace),
           let result = CFDataCreateMutable(nil, 0),
           let destination = CGImageDestinationCreateWithData(result, "public.jpeg" as CFString, 1, nil) else {
         throw RecorderError.message("向き補正後のJPEGを作成できません")

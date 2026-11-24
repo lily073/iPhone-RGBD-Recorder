@@ -19,34 +19,52 @@ private final class PreviewView: UIView {
 }
 
 private struct CaptureOrientationBadge: View {
-    let captureAngle: Double
+    /// Device-derived capture angle from the rotation coordinator.
+    let deviceAngle: Double
+    let lock: OrientationLock
 
-    private var quarterTurn: Int {
-        ((Int((captureAngle / 90).rounded()) % 4) + 4) % 4
+    private func quarterTurn(_ angle: Double) -> Int {
+        ((Int((angle / 90).rounded()) % 4) + 4) % 4
     }
 
-    private var isPortrait: Bool { quarterTurn % 2 == 1 }
+    private var deviceTurn: Int { quarterTurn(deviceAngle) }
+    /// The orientation the next photo is saved in.
+    private var savedTurn: Int { quarterTurn(lock.fixedAngle.map(Double.init) ?? deviceAngle) }
+    private var isPortrait: Bool { savedTurn % 2 == 1 }
 
-    private var spokenOrientation: String {
-        switch quarterTurn {
-        case 0: "横向き、端末の右側が上"
-        case 1: "縦向き"
-        case 2: "横向き、端末の左側が上"
-        default: "逆さ縦向き"
+    /// With a fixed lock, holding the phone the opposite way saves the photo upside down.
+    private var upsideDown: Bool {
+        switch lock {
+        case .landscape: deviceTurn == 2
+        case .portrait: deviceTurn == 3
+        case .auto: false
         }
     }
 
+    private var spokenOrientation: String {
+        let saved = isPortrait ? "縦向き" : "横向き"
+        let mode = lock == .auto ? "自動" : "固定"
+        return upsideDown ? "\(saved)\(mode)。端末が逆向きのため上下逆さまに保存されます" : "\(saved)で保存、\(mode)"
+    }
+
     var body: some View {
-        // On this back camera, capture angle 0 is the native landscape raster (right edge up).
-        // A 90-degree capture angle is the upright portrait position of the fixed portrait UI.
-        Text(isPortrait ? "縦" : "横")
-            .font(.headline.bold())
-            .rotationEffect(.degrees(90 - Double(quarterTurn * 90)))
-            .frame(width: 40, height: 40)
-            .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
-            .foregroundStyle(.white)
-            .accessibilityLabel(spokenOrientation)
-            .allowsHitTesting(false)
+        // On the back cameras, capture angle 0 is the native landscape raster (right edge up, Exif 1)
+        // and 90 is the upright portrait position of the fixed portrait UI (Exif 6).
+        VStack(spacing: 2) {
+            HStack(spacing: 2) {
+                if lock != .auto { Image(systemName: "lock.fill").font(.caption2) }
+                Text(isPortrait ? "縦" : "横").font(.headline.bold())
+            }
+            if upsideDown { Text("逆さ").font(.caption2.bold()) }
+        }
+        .rotationEffect(.degrees(90 - Double(deviceTurn * 90)))
+        .frame(width: 48, height: 48)
+        .background(upsideDown ? .red.opacity(0.8) : .black.opacity(0.65),
+                    in: RoundedRectangle(cornerRadius: 8))
+        .foregroundStyle(.white)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spokenOrientation)
+        .allowsHitTesting(false)
     }
 }
 
@@ -94,7 +112,7 @@ private struct CaptureOrientationBadge: View {
                         }
                         .overlay(alignment: .topTrailing) {
                             if camera.ready, let angle = camera.captureOrientationAngle {
-                                CaptureOrientationBadge(captureAngle: angle)
+                                CaptureOrientationBadge(deviceAngle: angle, lock: camera.orientationLock)
                                     .padding(8)
                             }
                         }
@@ -169,6 +187,19 @@ private struct CaptureOrientationBadge: View {
                             }
                             .disabled(!camera.ready || camera.busy)
                             Spacer()
+                            Menu {
+                                Picker("保存する向き", selection: $camera.orientationLock) {
+                                    ForEach(OrientationLock.allCases, id: \.self) { Text($0.label).tag($0) }
+                                }
+                            } label: {
+                                Label(camera.orientationLock.label,
+                                      systemImage: camera.orientationLock == .auto ? "lock.open.rotation" : "lock.rotation")
+                                    .font(.footnote)
+                                    .padding(8)
+                                    .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            .disabled(camera.busy)
+                            .accessibilityLabel("保存する向き: \(camera.orientationLock.label)")
                         }
                     }
                     .padding(.horizontal, 16)

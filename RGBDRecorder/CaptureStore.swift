@@ -72,6 +72,8 @@ final class CaptureStore {
                                               "out_of_mm_range": processed.outOfRangeCount]]],
             "gravity": gravity
         ]
+        primary["orientation_lock"] = context.orientationLock.rawValue
+        primary["capture_rotation_angle_degrees"] = context.captureRotationAngle
         if let capturedHostTime { primary["captured_host_time_seconds"] = capturedHostTime }
         if let lensPosition = context.lensPositionAtRequest { primary["lens_position_at_request"] = Double(lensPosition) }
         let metadata: [String: Any] = [
@@ -111,27 +113,33 @@ final class CaptureStore {
 
     func appendHighResolution(photo: AVCapturePhoto, captureID: String, folderName: String,
                               requestedAt: Date, capturedHostTime: TimeInterval?,
-                              gravity: [String: Any], zoomFactor: Double?,
+                              gravity: [String: Any], orientationLock: OrientationLock,
+                              captureRotationAngle: Double?, zoomFactor: Double?,
                               lensPosition: Float?) throws {
-        guard let jpeg = photo.fileDataRepresentation() else {
-            throw RecorderError.message("48MP JPEGを取得できません")
+        guard let jpeg = photo.fileDataRepresentation(), let orientation = jpegInfo(jpeg)?.orientation else {
+            throw RecorderError.message("48MP JPEGまたはExif向きを取得できません")
         }
-        try appendHighResolutionJPEG(jpeg, captureID: captureID, folderName: folderName,
+        // Match the 12MP RGB: bake the Exif orientation into the pixels (no re-encode for Exif 1).
+        let oriented = try orientedJPEG(jpeg, orientation: orientation)
+        try appendHighResolutionJPEG(oriented, captureID: captureID, folderName: folderName,
                                      requestedAt: requestedAt, capturedHostTime: capturedHostTime,
                                      gravity: gravity, sourceMethod: "processed_jpeg",
-                                     appliedExifOrientation: 1, lensCorrection: "system_processed",
+                                     appliedExifOrientation: orientation, lensCorrection: "system_processed",
+                                     orientationLock: orientationLock, captureRotationAngle: captureRotationAngle,
                                      zoomFactor: zoomFactor, lensPosition: lensPosition)
     }
 
     func appendHighResolution(rawPhoto: AVCapturePhoto, captureID: String, folderName: String,
                               requestedAt: Date, capturedHostTime: TimeInterval?,
-                              gravity: [String: Any], zoomFactor: Double?,
+                              gravity: [String: Any], orientationLock: OrientationLock,
+                              captureRotationAngle: Double?, zoomFactor: Double?,
                               lensPosition: Float?) throws {
         let image = try proRAWToJPEG(rawPhoto)
         try appendHighResolutionJPEG(image.jpeg, captureID: captureID, folderName: folderName,
                                      requestedAt: requestedAt, capturedHostTime: capturedHostTime,
                                      gravity: gravity, sourceMethod: "proraw_derived_jpeg",
                                      appliedExifOrientation: image.appliedExifOrientation, lensCorrection: "disabled",
+                                     orientationLock: orientationLock, captureRotationAngle: captureRotationAngle,
                                      zoomFactor: zoomFactor, lensPosition: lensPosition)
     }
 
@@ -139,6 +147,7 @@ final class CaptureStore {
                                           requestedAt: Date, capturedHostTime: TimeInterval?,
                                           gravity: [String: Any], sourceMethod: String,
                                           appliedExifOrientation: Int, lensCorrection: String,
+                                          orientationLock: OrientationLock, captureRotationAngle: Double?,
                                           zoomFactor: Double?, lensPosition: Float?) throws {
         guard let info = jpegInfo(jpeg) else { throw RecorderError.message("48MP JPEGを読み取れません") }
         guard sourceMethod == "proraw_derived_jpeg" || info.orientation != nil else {
@@ -181,6 +190,8 @@ final class CaptureStore {
                 high["seconds_after_primary_capture"] = capturedHostTime - first
             }
         }
+        high["orientation_lock"] = orientationLock.rawValue
+        if let captureRotationAngle { high["capture_rotation_angle_degrees"] = captureRotationAngle }
         if let zoomFactor { high["zoom_factor_at_request"] = zoomFactor }
         if let lensPosition { high["lens_position_at_request"] = Double(lensPosition) }
         manifest["followup_capture"] = high
